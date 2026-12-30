@@ -16,7 +16,7 @@ using NUnit.Framework;
 
 namespace Il2CppInspector;
 
-public class TestFieldOffsets
+public partial class TestFieldOffsets
 {
     private class Image : FileFormatStream<Image>
     {

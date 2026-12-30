@@ -17,6 +17,7 @@ namespace Il2CppInspector.Cpp;
 public class CppDeclarationGenerator
 {
     private readonly AppModel appModel;
+    private readonly SharedGenericAbi sharing;
 
     private TypeModel model => appModel.TypeModel;
     private CppTypeCollection types => appModel.CppTypeCollection;
@@ -35,6 +36,7 @@ public class CppDeclarationGenerator
 
     public CppDeclarationGenerator(AppModel appModel) {
         this.appModel = appModel;
+        sharing = new SharedGenericAbi(model);
             
         InitializeNaming();
         InitializeConcreteImplementations();
@@ -154,7 +156,14 @@ public class CppDeclarationGenerator
             valueType = types.Struct(name);
             var ns = CreateNamespace();
             GenerateFieldList(valueType, ns, ti);
-            CppValueLayout.Apply(valueType, ti, types, ns);
+            if (ti == sharing.ValueMarker) {
+                // The marker's own payload is fieldless and byte-aligned.
+                // It is not the size of a concrete generic instantiation.
+                valueType.AddField("_storage", types["uint8_t"].AsArray(CppValueLayout.PayloadBytes(ti, WordSize)));
+                valueType.LayoutDiagnostic = "Shared value marker only. Concrete storage is supplied at runtime";
+            } else {
+                CppValueLayout.Apply(valueType, ti, types, ns);
+            }
 
             // Also generate the boxed form of the structure which includes the Il2CppObject header.
             boxedType = GenerateObjectStruct(name + "__Boxed", ti);
@@ -166,6 +175,14 @@ public class CppDeclarationGenerator
     // Generate the C structure for a reference type, such as a class or array
     private (CppComplexType objectOrArrayType, CppComplexType fieldsType) GenerateRefFieldStruct(TypeInfo ti) {
         var name = TypeNamer.GetName(ti);
+
+        if (ti == sharing.AnyMarker) {
+            // The erased carrier is one pointer, not an Il2CppObject header.
+            var marker = types.Struct(name);
+            marker.AddField("_storage", types.GetType("void *"));
+            marker.LayoutDiagnostic = "Shared argument carrier only. No concrete object layout";
+            return (marker, null);
+        }
 
         if (ti.IsArray) {
             var klassType = ti.IsArray ? ti : ti.BaseType;
@@ -552,8 +569,10 @@ public class CppDeclarationGenerator
 
     // Generate a C declaration for a method
     private CppFnPtrType GenerateMethodDeclaration(MethodBase method, string name, TypeInfo declaringType) {
+        bool shared = sharing.IsSharedBody(method);
+        bool resultBuffer = shared && method is MethodInfo info && sharing.IsVariable(info.ReturnType);
         CppType retType;
-        if (method is MethodInfo mi) {
+        if (!resultBuffer && method is MethodInfo mi) {
             retType = mi.ReturnType.FullName == "System.Void" ? types["void"] : AsCType(mi.ReturnType);
         } else {
             retType = types["void"];
@@ -561,6 +580,8 @@ public class CppDeclarationGenerator
 
         var paramNs = CreateNamespace();
         paramNs.ReserveName("method");
+        if (resultBuffer)
+            paramNs.ReserveName("__result");
         var paramNamer = paramNs.MakeNamer<ParameterInfo>((pi) => pi.Name == "" ? "arg" : pi.Name.ToCIdentifier());
 
         var paramList = new List<(string, CppType)>();
@@ -571,17 +592,23 @@ public class CppDeclarationGenerator
                 paramList.Add(("this", types.GetType("void *")));
         } else {
             if (declaringType.IsValueType) {
-                // Methods for structs take the boxed object as the this param
-                paramList.Add(("this", types.GetType(TypeNamer.GetName(declaringType) + " *"))); // + "__Boxed *")));
+                // A direct value-type method receives a pointer to the payload.
+                paramList.Add(("this", types.GetType(TypeNamer.GetName(declaringType) + " *")));
             } else {
                 paramList.Add(("this", AsCType(declaringType)));
             }
         }
 
         foreach (var pi in method.DeclaredParameters) {
-            paramList.Add((paramNamer.GetName(pi), AsCType(pi.ParameterType)));
+            var type = shared && sharing.IsVariable(pi.ParameterType)
+                ? types.GetType("void *") : AsCType(pi.ParameterType);
+            paramList.Add((paramNamer.GetName(pi), type));
         }
 
+        // This is an explicit argument of the shared body, not a platform
+        // ABI's hidden large-struct return register.
+        if (resultBuffer)
+            paramList.Add(("__result", types.GetType("void *")));
         paramList.Add(("method", types.GetType("MethodInfo *")));
 
         return new CppFnPtrType(types.WordSize, retType, paramList) {Name = name};
