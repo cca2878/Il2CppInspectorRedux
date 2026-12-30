@@ -739,6 +739,11 @@ namespace Il2CppInspector.Outputs
                     AddType(modules[asm], type);
             }
 
+            // All top-level and nested type identities are now stable. Avoid
+            // scanning the whole module for each signature imported by dnlib.
+            foreach (var module in modules.Values)
+                module.EnableTypeDefFindCache = true;
+
             foreach (var asm in model.Assemblies)
             {
                 statusCallback?.Invoke(this, "Populating " + asm.ShortName);
