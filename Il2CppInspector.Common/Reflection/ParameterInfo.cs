@@ -98,6 +98,9 @@ namespace Il2CppInspector.Reflection
         // Create a concrete type parameter from a generic type parameter
         private ParameterInfo(ParameterInfo generic, MethodBase declaringMethod, TypeInfo concrete) {
             rootDefinition = generic.rootDefinition;
+            Index = generic.Index;
+            Definition = generic.Definition;
+            MetadataToken = generic.MetadataToken;
 
             DeclaringMethod = declaringMethod;
             Name = generic.Name;
@@ -112,7 +115,7 @@ namespace Il2CppInspector.Reflection
 
         public ParameterInfo SubstituteGenericArguments(MethodBase declaringMethod, TypeInfo[] typeArguments, TypeInfo[] methodArguments = null) {
             TypeInfo t = ParameterType.SubstituteGenericArguments(typeArguments, methodArguments);
-            if (t == ParameterType)
+            if (t == ParameterType && declaringMethod == DeclaringMethod)
                 return this;
             return new ParameterInfo(this, declaringMethod, t);
         }

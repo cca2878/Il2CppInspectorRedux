@@ -905,6 +905,7 @@ namespace Il2CppInspector.Reflection
 
             // Even though this isn't a TypeDef, we have to set this so that DeclaringType works in later references
             Index = genericTypeDefinition.Index;
+            MetadataToken = genericTypeDefinition.MetadataToken;
 
             // Same name as generic type definition
             Namespace = genericTypeDefinition.Namespace;

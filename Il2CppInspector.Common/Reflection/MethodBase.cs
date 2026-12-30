@@ -159,6 +159,8 @@ namespace Il2CppInspector.Reflection
                 throw new ArgumentException("Argument must be a bare method definition");
 
             rootDefinition = methodDef;
+            Index = rootDefinition.Index;
+            MetadataToken = rootDefinition.MetadataToken;
             Name = methodDef.Name;
             Attributes = methodDef.Attributes;
             MethodImplementationFlags = methodDef.MethodImplementationFlags;
@@ -182,6 +184,8 @@ namespace Il2CppInspector.Reflection
 
             rootDefinition = methodDef.rootDefinition;
             genericMethodDefinition = methodDef;
+            Index = rootDefinition.Index;
+            MetadataToken = rootDefinition.MetadataToken;
             Name = methodDef.Name;
             Attributes = methodDef.Attributes;
             MethodImplementationFlags = methodDef.MethodImplementationFlags;
