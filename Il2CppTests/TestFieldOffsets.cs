@@ -186,4 +186,37 @@ public class TestFieldOffsets
             output.Delete(true);
         }
     }
+
+    [Test]
+    public void ConstructedFieldsKeepDefinitionIdentityButNotLayout() {
+        var package = Load(null, [0, 0, 0, 0x80000000], (metadata, binary) => {
+            metadata.Strings[4] = "T";
+            metadata.Strings[5] = "Bucket`1";
+            metadata.Types = metadata.Types.SetItem(1, Record<Il2CppTypeDefinition>(
+                ("NameIndex", 5), ("FieldIndex", 2), ("FieldCount", (ushort)2),
+                ("ParentIndex", -1), ("DeclaringTypeIndex", -1), ("GenericContainerIndex", 0)));
+            metadata.GenericContainers = [Record<Il2CppGenericContainer>(("OwnerIndex", 1), ("TypeArgc", 1))];
+            metadata.GenericParameters = [Record<Il2CppGenericParameter>(("NameIndex", 4))];
+            metadata.Fields = metadata.Fields.SetItem(3, Record<Il2CppFieldDefinition>(
+                ("NameIndex", 3), ("TypeIndex", 0), ("Token", 0x04000004u)));
+            metadata.FieldRefs = [Record<Il2CppFieldRef>(("TypeIndex", 2), ("FieldIndex", 1))];
+            binary.Set("TypeReferences", binary.TypeReferences
+                .SetItem(1, new Il2CppType { Type = Il2CppTypeEnum.IL2CPP_TYPE_VAR })
+                .Add(new Il2CppType { Type = Il2CppTypeEnum.IL2CPP_TYPE_CLASS }));
+        });
+        var model = new TypeModel(package);
+        var argument = model.TypesByDefinitionIndex[0];
+        var open = model.TypesByDefinitionIndex[1];
+        var closed = open.MakeGenericType(argument);
+        Assert.That(open.DeclaredFields[0].OffsetStatus, Is.EqualTo(FieldOffsetStatus.Unknown));
+        Assert.That(closed.DeclaredFields[0].FieldType, Is.SameAs(argument));
+        Assert.That(closed.DeclaredFields[0].OffsetStatus, Is.EqualTo(FieldOffsetStatus.Unknown));
+        Assert.That(closed.DeclaredFields[1].Index, Is.EqualTo(3));
+        Assert.That(closed.DeclaredFields[1].MetadataToken, Is.EqualTo(0x04000004));
+        Assert.That(closed.DeclaredFields[1].RawOffset, Is.EqualTo(0x80000000u));
+        Assert.That(closed.DeclaredFields[1].IsThreadStatic, Is.True);
+        model.TypesByReferenceIndex[2] = closed;
+        var usage = new MetadataUsage(Il2CppMetadataUsageType.FieldInfo, 0);
+        Assert.That(model.GetMetadataUsageName(usage), Is.EqualTo(closed.Name + ".Second"));
+    }
 }
