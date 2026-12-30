@@ -14,7 +14,7 @@ public class CSharpStubOutput : IOutputFormatProvider
         public readonly TypeSortingMode SortingMode = settings.GetAsEnumOrDefault("sortingmode", TypeSortingMode.Alphabetical);
         public readonly bool SuppressMetadata = settings.GetAsBooleanOrDefault("suppressmetadata", false);
         public readonly bool MustCompile = settings.GetAsBooleanOrDefault("mustcompile", false);
-        public readonly bool SeperateAssemblyAttributes = settings.GetAsBooleanOrDefault("seperateassemblyattributes", true);
+        public readonly bool SeparateAssemblyAttributes = settings.GetAsBooleanOrDefault("seperateassemblyattributes", true);
     }
 
     public async Task Export(AppModel model, UiClient client, string outputPath, Dictionary<string, string> settingsDict)
@@ -48,10 +48,10 @@ public class CSharpStubOutput : IOutputFormatProvider
                 break;
 
             case (CSharpLayout.Assembly, TypeSortingMode.TypeDefinitionIndex):
-                writer.WriteFilesByAssembly(outputPath, info => info.Index, settings.SeperateAssemblyAttributes);
+                writer.WriteFilesByAssembly(outputPath, info => info.Index, settings.SeparateAssemblyAttributes);
                 break;
             case (CSharpLayout.Assembly, TypeSortingMode.Alphabetical):
-                writer.WriteFilesByAssembly(outputPath, info => info.Name, settings.SeperateAssemblyAttributes);
+                writer.WriteFilesByAssembly(outputPath, info => info.Name, settings.SeparateAssemblyAttributes);
                 break;
 
             case (CSharpLayout.Class, _):
@@ -59,7 +59,7 @@ public class CSharpStubOutput : IOutputFormatProvider
                 break;
             
             case (CSharpLayout.Tree, _):
-                writer.WriteFilesByClassTree(outputPath, settings.SeperateAssemblyAttributes);
+                writer.WriteFilesByClassTree(outputPath, settings.SeparateAssemblyAttributes);
                 break;
         }
     }

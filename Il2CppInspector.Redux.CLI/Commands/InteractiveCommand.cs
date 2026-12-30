@@ -55,12 +55,12 @@ internal sealed class InteractiveCommand(PortProvider portProvider) : BaseComman
         var outputFormats = AnsiConsole.Prompt(
             new MultiSelectionPrompt<string>()
                 .Title("Which [white bold]output formats[/] do you want? (more options are available in the GUI/manual CLI)")
-                .InstructionsText("[grey](Press [blue]<space>[/] to toggle a fruit, [green]<enter>[/] to accept)[/]")
+                .InstructionsText("[grey](Press [blue]<space>[/] to toggle a format, [green]<enter>[/] to accept)[/]")
                 .AddChoices("Dummy DLLs", "Disassembler Script"));
 
         if (outputFormats.Contains("Dummy DLLs"))
         {
-            AnsiConsole.MarkupLine("[gray]Creating dummy DLLs...[/]");
+            AnsiConsole.MarkupLine("[gray]Queueing dummy DLLs...[/]");
 
             var suppressMetadata =
                 await AnsiConsole.AskAsync("Should metadata attributes be suppressed?", false);
@@ -71,12 +71,11 @@ internal sealed class InteractiveCommand(PortProvider portProvider) : BaseComman
                 ["suppressmetadata"] = suppressMetadata.ToString()
             });
 
-            AnsiConsole.MarkupLine("[green bold]Successfully[/] [white bold]created dummy DLLs![/]");
         }
 
         if (outputFormats.Contains("Disassembler Script"))
         {
-            AnsiConsole.MarkupLine("[gray]Creating diassembler script...[/]");
+            AnsiConsole.MarkupLine("[gray]Queueing disassembler script...[/]");
 
             var disassembler =
                 await AnsiConsole.PromptAsync(
@@ -90,7 +89,6 @@ internal sealed class InteractiveCommand(PortProvider portProvider) : BaseComman
                     ["unityversion"] = unityVersions.First()
                 });
 
-            AnsiConsole.MarkupLine("[green bold]Successfully[/] [white bold]created disassembler script![/]");
         }
 
         await client.StartExport();
