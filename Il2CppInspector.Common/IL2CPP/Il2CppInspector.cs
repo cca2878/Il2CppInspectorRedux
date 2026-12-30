@@ -20,6 +20,7 @@ using System.Text;
 using Il2CppInspector.IL2CPP;
 using Il2CppInspector.Reflection;
 using VersionedSerialization;
+using FieldAttributes = System.Reflection.FieldAttributes;
 
 namespace Il2CppInspector
 {
@@ -240,13 +241,13 @@ namespace Il2CppInspector
                 Il2CppMetadataUsageType.MethodDef => usage.SourceIndex < Methods.Length,
                 Il2CppMetadataUsageType.FieldInfo => ValidField(usage.SourceIndex),
                 // v27.x has only six kinds. FieldRva appeared during v29.
-                Il2CppMetadataUsageType.FieldRva => version >= MetadataVersions.V290 && ValidField(usage.SourceIndex),
+                Il2CppMetadataUsageType.FieldRva => version >= MetadataVersions.V290 && ValidField(usage.SourceIndex, requireRva: true),
                 Il2CppMetadataUsageType.StringLiteral => usage.SourceIndex < StringLiterals.Length,
                 Il2CppMetadataUsageType.MethodRef => usage.SourceIndex < methodRefCount,
                 _ => false
             };
 
-            bool ValidField(int index) {
+            bool ValidField(int index, bool requireRva = false) {
                 if (index >= FieldRefs.Length)
                     return false;
                 var field = FieldRefs[index];
@@ -259,7 +260,21 @@ namespace Il2CppInspector
                 if (type.Type is not (Il2CppTypeEnum.IL2CPP_TYPE_CLASS or Il2CppTypeEnum.IL2CPP_TYPE_VALUETYPE))
                     return true;
                 int definition = type.Data.KlassIndex;
-                return (uint)definition < TypeDefinitions.Length && field.FieldIndex < TypeDefinitions[definition].FieldCount;
+                if ((uint)definition >= TypeDefinitions.Length || field.FieldIndex >= TypeDefinitions[definition].FieldCount)
+                    return false;
+                if (!requireRva)
+                    return true;
+
+                // FieldRva resolves to the field's mapped data. Accept either
+                // the RVA attribute or a recorded data address, since a reader
+                // may not have preserved both.
+                long global = (long)(int)TypeDefinitions[definition].FieldIndex + (int)field.FieldIndex;
+                if (global < 0 || global >= Fields.Length)
+                    return false;
+                int fieldType = Fields[(int)global].TypeIndex;
+                return (FieldDefaultValue.TryGetValue((int)global, out var data) && data.Item1 != 0)
+                    || ((uint)fieldType < TypeReferences.Length
+                        && ((FieldAttributes)TypeReferences[fieldType].Attrs & FieldAttributes.HasFieldRVA) != 0);
             }
         }
 

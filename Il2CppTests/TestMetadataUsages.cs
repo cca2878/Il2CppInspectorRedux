@@ -18,6 +18,9 @@ public partial class TestFieldOffsets
     private static Il2CppInspector Scan(IFileFormatStream image) =>
         Load(null, [], (metadata, binary) => {
             metadata.Methods = [default];
+            var fieldType = binary.TypeReferences[0];
+            fieldType.Value |= (uint)System.Reflection.FieldAttributes.HasFieldRVA;
+            binary.Set("TypeReferences", binary.TypeReferences.SetItem(0, fieldType));
             metadata.StringLiterals = ["test"];
             metadata.FieldRefs = [Record<Il2CppFieldRef>(("TypeIndex", 0), ("FieldIndex", 0))];
             binary.Set("MethodSpecs", ImmutableArray.Create(new Il2CppMethodSpec()));
@@ -241,5 +244,64 @@ public partial class TestFieldOffsets
             md.MetadataUsagePairs = [Record<Il2CppMetadataUsagePair>(("EncodedSourceIndex", 0x20000000u))];
         }, image);
         Assert.That(package.MetadataUsages.Single(), Is.EqualTo(new MetadataUsage(Kind.TypeInfo, 0, 0x2000)));
+    }
+
+    [Test]
+    public void FieldRvaRequiresBackingDataForKnownFields() {
+        using var image = Words(MetadataVersions.V310, Token(4), Token(7));
+        var package = Load(null, [], (md, _) => md.FieldRefs = [
+            Record<Il2CppFieldRef>(("TypeIndex", 0), ("FieldIndex", 0))
+        ], image);
+        Assert.That(package.MetadataUsages.Single().Type, Is.EqualTo(Kind.FieldInfo));
+    }
+
+    [Test]
+    public void FieldRvaWithMappedDataSurvivesMissingAttribute() {
+        using var image = Words(MetadataVersions.V310, Token(7));
+        var package = Load(null, [], (md, _) => {
+            md.FieldRefs = [Record<Il2CppFieldRef>(("TypeIndex", 0), ("FieldIndex", 1))];
+            md.Header = Record<Il2CppGlobalMetadataHeader>(
+                ("FieldAndParameterDefaultValueDataOffset", 8), ("FieldAndParameterDefaultValueDataSize", 8));
+            md.Write(new byte[16]);
+            md.FieldDefaultValues = [Record<Il2CppFieldDefaultValue>(("FieldIndex", 1), ("TypeIndex", 0), ("DataIndex", 0))];
+        }, image);
+        Assert.That(package.MetadataUsages.Single().Type, Is.EqualTo(Kind.FieldRva));
+    }
+
+    [Test]
+    public void BigEndian32BitReaderPreservesTheTagAndPointerWidth() {
+        using var image = new Image { Bits = 32, Version = MetadataVersions.V310,
+            Endianness = NoisyCowStudios.Bin2Object.Endianness.Big };
+        image.Write(new byte[] { 0x20, 0, 0, 2, 0x20, 0, 0, 3, 0xc0, 0, 0, 1 });
+        var usages = Scan(image).MetadataUsages;
+        Assert.That(usages, Is.EqualTo(new[] {
+            new MetadataUsage(Kind.TypeInfo, 1, 4), new MetadataUsage(Kind.MethodRef, 0, 8)
+        }));
+    }
+
+    [Test]
+    public void NsoUsesDecompressedDataOffsets() {
+        using var image = new NsoReader { Version = MetadataVersions.V310 };
+        image.Write(BitConverter.GetBytes((ulong)Token(1)));
+        image.Write(BitConverter.GetBytes((ulong)Token(5)));
+        typeof(NsoReader).GetField("dataSegment", System.Reflection.BindingFlags.NonPublic |
+            System.Reflection.BindingFlags.Instance).SetValue(image,
+                new SegmentHeader { FileOffset = 0x800, MemoryOffset = 8, Size = 8 });
+        Assert.That(Scan(image).MetadataUsages.Single(), Is.EqualTo(new MetadataUsage(Kind.StringLiteral, 0, 8)));
+    }
+
+    [Test]
+    public void SelfUsesFileBackedWritableLoads() {
+        using var image = new SElfReader { Version = MetadataVersions.V310 };
+        image.Write(BitConverter.GetBytes((ulong)Token(2)));
+        image.Write(BitConverter.GetBytes((ulong)Token(3)));
+        typeof(SElfReader).GetField("pht", System.Reflection.BindingFlags.NonPublic |
+            System.Reflection.BindingFlags.Instance).SetValue(image, new[] {
+            new elf_64_phdr { f_p_type = (uint)Elf.PT_LOAD, f_p_flags = (uint)Elf.PF_R,
+                p_offset = 0, p_vaddr = 0x1000, p_filesz = 8, f_p_memsz = 8 },
+            new elf_64_phdr { f_p_type = (uint)Elf.PT_LOAD, f_p_flags = (uint)(Elf.PF_R | Elf.PF_W),
+                p_offset = 8, p_vaddr = 0x2000, p_filesz = 8, f_p_memsz = 8 }
+        });
+        Assert.That(Scan(image).MetadataUsages.Single(), Is.EqualTo(new MetadataUsage(Kind.MethodDef, 0, 0x2000)));
     }
 }
