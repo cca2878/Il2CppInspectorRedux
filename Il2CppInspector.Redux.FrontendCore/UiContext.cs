@@ -203,6 +203,7 @@ public class UiContext
         // todo: support different app model selection (when loading packages)
         Debug.Assert(_appModels.Count > 0);
 
+        bool failed = false;
         await using (await LoadingSession.Start(client))
         {
             var model = _appModels[0];
@@ -221,6 +222,7 @@ public class UiContext
                 }
                 catch (Exception ex)
                 {
+                    failed = true;
                     await client.ShowErrorToast($"Export for format {formatId} failed: {ex}",
                         cancellationToken);
                 }
@@ -229,7 +231,8 @@ public class UiContext
             _queuedExports.Clear();
         }
 
-        await client.ShowSuccessToast("Export finished", cancellationToken);
+        if (!failed)
+            await client.ShowSuccessToast("Export finished", cancellationToken);
     }
 
     public Task<List<string>> GetPotentialUnityVersionsAsync()

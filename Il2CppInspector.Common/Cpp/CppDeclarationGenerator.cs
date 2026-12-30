@@ -17,6 +17,7 @@ namespace Il2CppInspector.Cpp;
 public class CppDeclarationGenerator
 {
     private readonly AppModel appModel;
+    private readonly SharedGenericAbi sharing;
 
     private TypeModel model => appModel.TypeModel;
     private CppTypeCollection types => appModel.CppTypeCollection;
@@ -35,6 +36,7 @@ public class CppDeclarationGenerator
 
     public CppDeclarationGenerator(AppModel appModel) {
         this.appModel = appModel;
+        sharing = new SharedGenericAbi(model);
             
         InitializeNaming();
         InitializeConcreteImplementations();
@@ -127,7 +129,9 @@ public class CppDeclarationGenerator
         foreach (var field in ti.DeclaredFields) {
             if (field.IsLiteral || field.IsStatic)
                 continue;
-            type.AddField(namer.GetName(field), AsCType(field.FieldType));
+            type.AddField(new CppField(namer.GetName(field), AsCType(field.FieldType)) { SourceField = field });
+            if (sharing.IsVariable(field.FieldType))
+                type.LayoutDiagnostic ??= SharedGenericAbi.VariableLayout;
         }
     }
 
@@ -152,11 +156,21 @@ public class CppDeclarationGenerator
         } else {
             // This structure is passed by value, so it doesn't include Il2CppObject fields.
             valueType = types.Struct(name);
-            GenerateFieldList(valueType, CreateNamespace(), ti);
+            var ns = CreateNamespace();
+            GenerateFieldList(valueType, ns, ti);
+            if (ti == sharing.ValueMarker) {
+                // The marker's own payload is fieldless and byte-aligned.
+                // It is not the size of a concrete generic instantiation.
+                valueType.AddField("_storage", types["uint8_t"].AsArray(CppValueLayout.PayloadBytes(ti, WordSize)));
+                valueType.LayoutDiagnostic = "Shared value marker only. Concrete storage is supplied at runtime";
+            } else {
+                CppValueLayout.Apply(valueType, ti, types, ns);
+            }
 
             // Also generate the boxed form of the structure which includes the Il2CppObject header.
             boxedType = GenerateObjectStruct(name + "__Boxed", ti);
             boxedType.AddField("fields", AsCType(ti));
+            boxedType.LayoutDiagnostic = valueType.LayoutDiagnostic;
         }
         return (valueType, boxedType);
     }
@@ -165,6 +179,14 @@ public class CppDeclarationGenerator
     private (CppComplexType objectOrArrayType, CppComplexType fieldsType) GenerateRefFieldStruct(TypeInfo ti) {
         var name = TypeNamer.GetName(ti);
 
+        if (ti == sharing.AnyMarker) {
+            // The erased carrier is one pointer, not an Il2CppObject header.
+            var marker = types.Struct(name);
+            marker.AddField("_storage", types.GetType("void *"));
+            marker.LayoutDiagnostic = "Shared argument carrier only. No concrete object layout";
+            return (marker, null);
+        }
+
         if (ti.IsArray) {
             var klassType = ti.IsArray ? ti : ti.BaseType;
             var elementType = ti.IsArray ? AsCType(ti.ElementType) : types.GetType("void *");
@@ -172,6 +194,8 @@ public class CppDeclarationGenerator
             types.AddField(type, "bounds", "Il2CppArrayBounds *");
             types.AddField(type, "max_length", "il2cpp_array_size_t");
             type.AddField("vector", elementType.AsArray(32));
+            if (sharing.IsVariable(ti.ElementType))
+                type.LayoutDiagnostic = SharedGenericAbi.VariableLayout;
             return (type, null);
         }
 
@@ -183,50 +207,55 @@ public class CppDeclarationGenerator
 
         var ns = CreateNamespace();
 
+        // Some runtime classes have native storage but no managed instance
+        // fields anywhere in their hierarchy. Preserve the recorded extent
+        // without inventing field semantics or changing derived field offsets.
+        var firstNonEmpty = baseClasses.FirstOrDefault(t => t.DeclaredFields.Any(f => !f.IsStatic && !f.IsLiteral));
+        if (firstNonEmpty == null) {
+            var obj = GenerateObjectStruct(name, ti);
+            var size = ti.Sizes.InstanceSize;
+            if (!ti.IsGenericType && !ti.IsInterface && ti.Definition.IsValid &&
+                (ti.IsAbstract || ti.Definition.Bitfield.IsImportOrWindowsRuntime) && size != 0 && size != obj.SizeBytes) {
+                if (size > obj.SizeBytes && size <= int.MaxValue / 8 && size % obj.EffectiveAlignmentBytes == 0)
+                    obj.AddField("_runtimeStorage", types["uint8_t"].AsArray((int)size - obj.SizeBytes));
+                else
+                    obj.LayoutDiagnostic = "Instance size conflicts with the object header or alignment";
+            }
+            return (obj, null);
+        }
+
         if (InheritanceStyle == CppCompilerType.MSVC) {
             /* MSVC style: classes directly contain their base class as the first member.
              * This causes all classes to be aligned to the alignment of their base class. */
-            TypeInfo firstNonEmpty = null;
-            foreach (var bti in baseClasses) {
-                if (bti.DeclaredFields.Any(field => !field.IsStatic && !field.IsLiteral)) {
-                    firstNonEmpty = bti;
-                    break;
-                }
-            }
-            if (firstNonEmpty == null) {
-                /* This struct is completely empty. Omit __Fields entirely. */
-                return (GenerateObjectStruct(name, ti), null);
+            CppComplexType fieldType;
+            if (firstNonEmpty == ti) {
+                /* All base classes are empty, so this class forms the root of a new hierarchy.
+                 * We have to be a little careful: the root-most class needs to have its alignment
+                 * set to that of Il2CppObject, but we can't explicitly include Il2CppObject
+                 * in the hierarchy because we want to customize the type of the klass parameter. */
+                var align = model.Package.BinaryImage.Bits == 32 ? 4 : 8;
+                fieldType = types.Struct(name + "__Fields", align);
+                GenerateFieldList(fieldType, ns, ti);
             } else {
-                CppComplexType fieldType;
-                if (firstNonEmpty == ti) {
-                    /* All base classes are empty, so this class forms the root of a new hierarchy.
-                     * We have to be a little careful: the root-most class needs to have its alignment
-                     * set to that of Il2CppObject, but we can't explicitly include Il2CppObject
-                     * in the hierarchy because we want to customize the type of the klass parameter. */
-                    var align = model.Package.BinaryImage.Bits == 32 ? 4 : 8;
-                    fieldType = types.Struct(name + "__Fields", align);
-                    GenerateFieldList(fieldType, ns, ti);
-                } else {
-                    /* Include the base class fields. Alignment will be dictated by the hierarchy. */
-                    ns.ReserveName("_");
-                    fieldType = types.Struct(name + "__Fields");
-                    var baseFieldType = types[TypeNamer.GetName(ti.BaseType) + "__Fields"];
+                /* Include the base class fields. Alignment will be dictated by the hierarchy. */
+                ns.ReserveName("_");
+                fieldType = types.Struct(name + "__Fields");
+                var baseFieldType = types[TypeNamer.GetName(ti.BaseType) + "__Fields"];
 
-                    if (baseFieldType == null)
-                    {
-                        // if we end up here, there is a loop in the type generation.
-                        // this is not currently supported, so we throw an exception.
-                        throw new InvalidOperationException($"Failed to generate type for {ti}");
-                    }
-
-                    fieldType.AddField("_", baseFieldType);
-                    GenerateFieldList(fieldType, ns, ti);
+                if (baseFieldType == null)
+                {
+                    // if we end up here, there is a loop in the type generation.
+                    // this is not currently supported, so we throw an exception.
+                    throw new InvalidOperationException($"Failed to generate type for {ti}");
                 }
 
-                var type = GenerateObjectStruct(name, ti);
-                types.AddField(type, "fields", name + "__Fields");
-                return (type, fieldType);
+                fieldType.AddField("_", baseFieldType);
+                GenerateFieldList(fieldType, ns, ti);
             }
+
+            var type = GenerateObjectStruct(name, ti);
+            types.AddField(type, "fields", name + "__Fields");
+            return (type, fieldType);
         } else if (InheritanceStyle == CppCompilerType.GCC) {
             /* GCC style: after the base class, all fields in the hierarchy are concatenated.
              * This saves space (fields are "packed") but requires us to repeat fields from
@@ -447,7 +476,9 @@ public class CppDeclarationGenerator
         foreach (var field in ti.DeclaredFields) {
             if (field.IsLiteral || !field.IsStatic || field.IsThreadStatic)
                 continue;
-            statics.AddField(namer.GetName(field), AsCType(field.FieldType));
+            statics.AddField(new CppField(namer.GetName(field), AsCType(field.FieldType)) { SourceField = field });
+            if (sharing.IsVariable(field.FieldType))
+                statics.LayoutDiagnostic ??= SharedGenericAbi.VariableLayout;
         }
 
         // L-TODO: Maybe add structs for StaticThreadLocalFields? not sure how useful it would be because they are resolved at runtime
@@ -545,8 +576,10 @@ public class CppDeclarationGenerator
 
     // Generate a C declaration for a method
     private CppFnPtrType GenerateMethodDeclaration(MethodBase method, string name, TypeInfo declaringType) {
+        bool shared = sharing.IsSharedBody(method);
+        bool resultBuffer = shared && method is MethodInfo info && sharing.IsVariable(info.ReturnType);
         CppType retType;
-        if (method is MethodInfo mi) {
+        if (!resultBuffer && method is MethodInfo mi) {
             retType = mi.ReturnType.FullName == "System.Void" ? types["void"] : AsCType(mi.ReturnType);
         } else {
             retType = types["void"];
@@ -554,6 +587,8 @@ public class CppDeclarationGenerator
 
         var paramNs = CreateNamespace();
         paramNs.ReserveName("method");
+        if (resultBuffer)
+            paramNs.ReserveName("__result");
         var paramNamer = paramNs.MakeNamer<ParameterInfo>((pi) => pi.Name == "" ? "arg" : pi.Name.ToCIdentifier());
 
         var paramList = new List<(string, CppType)>();
@@ -564,17 +599,23 @@ public class CppDeclarationGenerator
                 paramList.Add(("this", types.GetType("void *")));
         } else {
             if (declaringType.IsValueType) {
-                // Methods for structs take the boxed object as the this param
-                paramList.Add(("this", types.GetType(TypeNamer.GetName(declaringType) + " *"))); // + "__Boxed *")));
+                // A direct value-type method receives a pointer to the payload.
+                paramList.Add(("this", types.GetType(TypeNamer.GetName(declaringType) + " *")));
             } else {
                 paramList.Add(("this", AsCType(declaringType)));
             }
         }
 
         foreach (var pi in method.DeclaredParameters) {
-            paramList.Add((paramNamer.GetName(pi), AsCType(pi.ParameterType)));
+            var type = shared && sharing.IsVariable(pi.ParameterType)
+                ? types.GetType("void *") : AsCType(pi.ParameterType);
+            paramList.Add((paramNamer.GetName(pi), type));
         }
 
+        // This is an explicit argument of the shared body, not a platform
+        // ABI's hidden large-struct return register.
+        if (resultBuffer)
+            paramList.Add(("__result", types.GetType("void *")));
         paramList.Add(("method", types.GetType("MethodInfo *")));
 
         return new CppFnPtrType(types.WordSize, retType, paramList) {Name = name};

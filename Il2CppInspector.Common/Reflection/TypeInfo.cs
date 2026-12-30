@@ -770,7 +770,8 @@ namespace Il2CppInspector.Reflection
             var pkg = Assembly.Model.Package;
 
             Definition = pkg.TypeDefinitions[typeIndex];
-            Sizes = pkg.TypeDefinitionSizes[typeIndex];
+            Sizes = !pkg.TypeDefinitionSizes.IsDefault && typeIndex < pkg.TypeDefinitionSizes.Length
+                ? pkg.TypeDefinitionSizes[typeIndex] : Il2CppTypeDefinitionSizes.Unknown;
             MetadataToken = pkg.GetEntityToken(Definition.Token, typeIndex, owner.ImageDefinition.TypeStart, ComputedMetadataTokenType.Type);
             Index = typeIndex;
             Namespace = Regex.Replace(pkg.Strings[Definition.NamespaceIndex], @"[^A-Za-z0-9_\-\.<>{}]", "");
@@ -904,6 +905,7 @@ namespace Il2CppInspector.Reflection
 
             // Even though this isn't a TypeDef, we have to set this so that DeclaringType works in later references
             Index = genericTypeDefinition.Index;
+            MetadataToken = genericTypeDefinition.MetadataToken;
 
             // Same name as generic type definition
             Namespace = genericTypeDefinition.Namespace;

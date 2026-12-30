@@ -22,12 +22,7 @@ namespace Il2CppInspector
         // Tests for static analysis queries
         [Test]
         public void TestAppModelQueries() {
-            // Arrange
-            // We're currently in IlCppTests\bin\Debug\netcoreapp3.0 or similar
-            var testPath = Path.GetFullPath(Directory.GetCurrentDirectory() + @"\..\..\..\TestBinaries\ArraysAndPointers-ARM64");
-
-            // Act
-            var inspectors = Il2CppInspector.LoadFromFile(testPath + @"\ArraysAndPointers-ARM64.so", testPath + @"\global-metadata.dat");
+            var inspectors = LoadFixture("ArraysAndPointers-ARM64");
             var model = new TypeModel(inspectors[0]);
             var app = new AppModel(model);
 

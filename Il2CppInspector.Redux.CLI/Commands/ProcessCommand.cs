@@ -167,7 +167,7 @@ internal sealed class ProcessCommand(PortProvider portProvider) : ManualCommand<
 
         await client.StartExport();
         await client.WaitForLoadingToFinishAsync();
-        return 0;
+        return client.HasErrors ? 1 : 0;
     }
 
     public override ValidationResult Validate(CommandContext context, Settings settings)

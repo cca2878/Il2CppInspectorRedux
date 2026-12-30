@@ -323,7 +323,7 @@ namespace Il2CppInspector.Cpp
                     if (!Types.ContainsKey(ct.Name))
                         Add(ct);
                     else
-                        ((CppComplexType) Types[ct.Name]).Fields = ct.Fields;
+                        ((CppComplexType) Types[ct.Name]).CompleteFrom(ct);
 
                     Debug.WriteLine($"[STRUCT END   ] {line}  --  {ct.Name}\n");
                     continue;
@@ -354,7 +354,7 @@ namespace Il2CppInspector.Cpp
                         // collection will not replace the references to the empty version in
                         // other types
                         else {
-                            ((CppComplexType) Types[ct.Name]).Fields = ct.Fields;
+                            ((CppComplexType) Types[ct.Name]).CompleteFrom(ct);
                         }
 
                         Debug.WriteLine($"[COMPLEX END  ] {line}  --  {ct.Name}\n");

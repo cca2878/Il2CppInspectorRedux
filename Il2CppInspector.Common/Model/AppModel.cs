@@ -151,7 +151,7 @@ namespace Il2CppInspector.Model
             TargetCompiler = targetCompiler;
 
             // Determine Unity version and get headers
-            UnityHeaders = unityVersion != null ? UnityHeaders.GetHeadersForVersion(unityVersion) : UnityHeaders.GuessHeadersForBinary(TypeModel.Package.Binary).Last();
+            UnityHeaders = unityVersion != null ? UnityHeaders.GetHeadersForVersion(unityVersion, Image.Version) : UnityHeaders.GuessHeadersForBinary(TypeModel.Package.Binary).Last();
             UnityVersion = unityVersion ?? UnityHeaders.VersionRange.Min;
 
             AnsiConsole.WriteLine($"Selected Unity version(s) {UnityHeaders.VersionRange} (types: {UnityHeaders.TypeHeaderResource.VersionRange}, APIs: {UnityHeaders.APIHeaderResource.VersionRange})");
@@ -200,7 +200,9 @@ namespace Il2CppInspector.Model
             // Add generic methods definitions and types used by them to C++ type model
             Group = "types_from_generic_methods";
 
-            foreach (var method in TypeModel.GenericMethods.Values.Where(m => m.VirtualAddress.HasValue)) {
+            foreach (var (spec, method) in TypeModel.GenericMethods) {
+                if (!method.VirtualAddress.HasValue && !Package.HasGenericRegistration(spec))
+                    continue;
                 declarationGenerator.IncludeMethod(method);
                 AddTypes(declarationGenerator.GenerateRemainingTypeDeclarations());
 
@@ -270,13 +272,9 @@ namespace Il2CppInspector.Model
                         case Il2CppMetadataUsageType.FieldInfo or Il2CppMetadataUsageType.FieldRva:
                             var fieldRef = TypeModel.Package.FieldRefs[usage.SourceIndex];
                             var fieldType = TypeModel.GetMetadataUsageType(usage);
-                            var field = fieldType.DeclaredFields.First(f => f.Index == fieldType.Definition.FieldIndex + fieldRef.FieldIndex);
+                            var field = fieldType.DeclaredFields[fieldRef.FieldIndex];
 
-                            var value = field.HasFieldRVA
-                                ? Convert.ToHexString(Package.Metadata.ReadBytes(
-                                    (long) field.DefaultValueMetadataAddress, field.FieldType.Sizes.NativeSize))
-                                : "";
-
+                            var value = field.ReadInitializer() is { } bytes ? Convert.ToHexString(bytes) : "";
 
                             if (usage.Type == Il2CppMetadataUsageType.FieldInfo)
                                 Fields[usage.VirtualAddress] = (field, value);

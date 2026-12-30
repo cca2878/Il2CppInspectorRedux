@@ -171,7 +171,7 @@ namespace Il2CppInspector.Reflection
                     method.DeclaringType.Assembly.ImageDefinition, method.Definition, method.Index,
                     method.DeclaringType.Definition, method.DeclaringType.Index);
 
-                if (index != -1)
+                if ((uint)index < MethodInvokers.Length && package.MethodInvokePointers[index] != 0)
                 {
                     MethodInvokers[index] ??= new MethodInvoker(method, index);
                     method.Invoker = MethodInvokers[index];
@@ -182,7 +182,7 @@ namespace Il2CppInspector.Reflection
             foreach (var spec in GenericMethods.Keys)
             {
                 var index = package.GetGenericInvokerIndex(spec);
-                if (index != -1)
+                if ((uint)index < MethodInvokers.Length && package.MethodInvokePointers[index] != 0)
                 {
                     MethodInvokers[index] ??= new MethodInvoker(GenericMethods[spec], index);
                     GenericMethods[spec].Invoker = MethodInvokers[index];
@@ -365,7 +365,7 @@ namespace Il2CppInspector.Reflection
                 case Il2CppMetadataUsageType.FieldInfo: 
                     var fieldRef = Package.FieldRefs[usage.SourceIndex];
                     var type = GetMetadataUsageType(usage);
-                    var field = type.DeclaredFields.First(f => f.Index == type.Definition.FieldIndex + fieldRef.FieldIndex);
+                    var field = type.DeclaredFields[fieldRef.FieldIndex];
                     return $"{type.Name}.{field.Name}";
 
                 case Il2CppMetadataUsageType.StringLiteral:
@@ -379,7 +379,7 @@ namespace Il2CppInspector.Reflection
                 case Il2CppMetadataUsageType.FieldRva:
                     fieldRef = Package.FieldRefs[usage.SourceIndex];
                     type = GetMetadataUsageType(usage);
-                    field = type.DeclaredFields.First(f => f.Index == type.Definition.FieldIndex + fieldRef.FieldIndex);
+                    field = type.DeclaredFields[fieldRef.FieldIndex];
                     return $"{type.Name}.{field.Name}_Default"; // TODO: Find out if this is really needed for anything
             }
             throw new NotImplementedException("Unknown metadata usage type: " + usage.Type);

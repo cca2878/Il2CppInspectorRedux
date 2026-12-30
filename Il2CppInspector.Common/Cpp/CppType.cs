@@ -37,6 +37,10 @@ namespace Il2CppInspector.Cpp
         // The alignment of the type
         public int AlignmentBytes { get; set; }
 
+        // AlignmentBytes represents an explicit directive. Natural alignment
+        // also affects layout, but must not emit an alignment directive.
+        public virtual int EffectiveAlignmentBytes => Math.Max(AlignmentBytes, Math.Max(1, SizeBytes));
+
         // The size of the C++ type in bytes
         public virtual int SizeBytes => (Size / 8) + (Size % 8 > 0 ? 1 : 0);
 
@@ -88,9 +92,11 @@ namespace Il2CppInspector.Cpp
         public CppType ElementType { get; }
 
         // Even an array of 1-bit bitfields must use at least 1 byte each
-        public override int Size => SizeBytes * 8;
+        public override int Size => checked(SizeBytes * 8);
 
-        public override int SizeBytes => ElementType.SizeBytes * Length;
+        public override int SizeBytes => checked(ElementType.SizeBytes * Length);
+
+        public override int EffectiveAlignmentBytes => Math.Max(AlignmentBytes, ElementType.EffectiveAlignmentBytes);
 
         public CppArrayType(CppType elementType, int length) : base() {
             ElementType = elementType;
@@ -218,6 +224,7 @@ namespace Il2CppInspector.Cpp
         public override int Size => ElementType.Size;
 
         public override int SizeBytes => ElementType.SizeBytes;
+        public override int EffectiveAlignmentBytes => Math.Max(AlignmentBytes, ElementType.EffectiveAlignmentBytes);
 
         public CppAlias(string name, CppType elementType) : base(name) => ElementType = elementType;
 
@@ -251,14 +258,16 @@ namespace Il2CppInspector.Cpp
                     while (type is CppAlias aliasType)
                         type = aliasType.ElementType;
 
-                    if (type is CppComplexType ct) {
+                    if (type is CppComplexType ct && type is not CppEnumType) {
                         var baseOffset = field.Offset;
-                        var fields = ct.Flattened.Fields.Select(kl => new {
-                            Key = kl.Key + baseOffset,
-                            Value = kl.Value.Select(f => new CppField(f.Name, f.Type, f.BitfieldSize) { Offset = f.Offset + baseOffset }).ToList()
-                        }).ToDictionary(kv => kv.Key, kv => kv.Value);
-
-                        flattened = new SortedDictionary<int, List<CppField>>(flattened.Union(fields).ToDictionary(kv => kv.Key, kv => kv.Value));
+                        foreach (var child in ct.Flattened) {
+                            var offset = baseOffset + child.Offset;
+                            if (!flattened.TryGetValue(offset, out var group))
+                                flattened[offset] = group = [];
+                            group.Add(new CppField(child.Name, child.Type, child.BitfieldSize, child.IsConst) {
+                                Offset = offset, SourceField = child.SourceField
+                            });
+                        }
                     } else {
                         if (flattened.ContainsKey(field.Offset))
                             flattened[field.Offset].Add(field);
@@ -289,6 +298,8 @@ namespace Il2CppInspector.Cpp
 
         // The compound type
         public ComplexValueType ComplexValueType;
+        public string LayoutDiagnostic { get; internal set; }
+        internal IReadOnlyList<CppField> DeclarationFields { get; set; }
 
         // Dictionary of byte offset in the type to each field
         // Unions and bitfields can have more than one field at the same offset
@@ -302,65 +313,49 @@ namespace Il2CppInspector.Cpp
             Size = 8;
         }
 
-        // Add a field to the type. Returns the offset of the field in the type
+        // Track the end of actual data separately. Tail padding contributes to
+        // sizeof and array stride, not the insertion point of the next member.
+        private int endBits;
+        private int memberAlignment = 1;
+        public override int EffectiveAlignmentBytes =>
+            Math.Max(AlignmentBytes, PackingBytes == 0 ? memberAlignment : Math.Min(PackingBytes, memberAlignment));
+        public int PackingBytes { get; internal set; }
+
+        internal int MemberAlignment(CppType type) => PackingBytes == 0
+            ? type.EffectiveAlignmentBytes : Math.Min(PackingBytes, type.EffectiveAlignmentBytes);
+
+        internal static int RoundUp(int value, int alignment) =>
+            checked(value + (alignment - value % alignment) % alignment);
+
+        internal void CompleteFrom(CppComplexType definition) {
+            if (ReferenceEquals(this, definition))
+                return;
+            Fields = definition.Fields;
+            memberAlignment = definition.memberAlignment;
+            endBits = definition.endBits;
+            AlignmentBytes = definition.AlignmentBytes;
+            PackingBytes = definition.PackingBytes;
+            Size = definition.Size;
+            flattenedFields = null;
+        }
+
         public int AddField(CppField field, int alignmentBytes = 0) {
-            // Unions and enums always have an offset of zero
-            // An empty struct has a Size (bits) of 8 so the first field must also be set to zero offset
-            field.Offset = ComplexValueType == ComplexValueType.Struct ? (Fields.Any()? Size : 0) : 0;
+            int alignment = Math.Max(alignmentBytes, MemberAlignment(field.Type));
+            int offset = ComplexValueType == ComplexValueType.Struct ? endBits : 0;
+            if (field.BitfieldSize == 0)
+                offset = RoundUp(offset, checked(alignment * 8));
 
-            // If we just came out of a bitfield, move to the next byte if necessary
-            if (field.BitfieldSize == 0 && field.Offset % 8 != 0)
-                field.Offset = (field.Offset / 8) * 8 + 8;
+            field.Offset = offset;
+            if (!Fields.TryGetValue(offset, out var group))
+                Fields.Add(offset, group = []);
+            group.Add(field);
+            flattenedFields = null;
 
-            // A 2, 4 or 8-byte value etc. must be aligned on an equivalent boundary
-            // The same goes for the first entry in a struct, union or array
-            // This block searches depth-first for the first field or element in any child types to find the required alignment boundary
-            // https://en.wikipedia.org/wiki/Data_structure_alignment
-            if (field.BitfieldSize == 0) {
-                var firstSimpleType = field.Type;
-                var foundType = false;
-                while (!foundType) {
-                    var simpleType = firstSimpleType switch {
-                        CppAlias alias => alias.ElementType,
-                        CppComplexType { ComplexValueType: ComplexValueType.Struct } complex => complex.Fields.FirstOrDefault().Value?.First().Type,
-                        CppArrayType array => array.ElementType,
-                        _ => firstSimpleType
-                    };
-                    if (simpleType == firstSimpleType)
-                        foundType = true;
-                    firstSimpleType = simpleType;
-                }
-
-                // Empty classes shall always have sizeof() >= 1 and alignment doesn't matter
-                // Empty classes will be returned as null by the above code (complex? null conditional operator)
-                // https://www.stroustrup.com/bs_faq2.html#sizeof-empty
-                if (firstSimpleType != null)
-                    if (field.OffsetBytes % firstSimpleType.SizeBytes != 0)
-                        field.Offset += (firstSimpleType.SizeBytes - field.OffsetBytes % firstSimpleType.SizeBytes) * 8;
+            if (ComplexValueType != ComplexValueType.Enum) {
+                endBits = Math.Max(endBits, checked(offset + field.Size));
+                memberAlignment = Math.Max(memberAlignment, alignment);
+                Size = RoundUp(endBits, checked(EffectiveAlignmentBytes * 8));
             }
-
-            // Respect alignment directives
-            if (alignmentBytes > 0 && field.OffsetBytes % alignmentBytes != 0)
-                field.Offset += (alignmentBytes - field.OffsetBytes % alignmentBytes) * 8;
-
-            if (field.Type.AlignmentBytes > 0 && field.OffsetBytes % field.Type.AlignmentBytes != 0)
-                field.Offset += (field.Type.AlignmentBytes - field.OffsetBytes % field.Type.AlignmentBytes) * 8;
-
-            if (Fields.ContainsKey(field.Offset))
-                Fields[field.Offset].Add(field);
-            else
-                Fields.Add(field.Offset, new List<CppField> { field });
-
-            // Update type size. This lazy evaluation only works if there are no value type forward declarations in the type
-            // Union size is the size of the largest element in the union
-            if (ComplexValueType == ComplexValueType.Union)
-                if (field.Size > Size)
-                    Size = field.Size;
-
-            // For structs we look for the last item and add the size; adding the sizes without offsets might fail because of alignment padding
-            if (ComplexValueType == ComplexValueType.Struct)
-                Size = field.Offset + field.Size;
-
             return Size;
         }
 
@@ -376,6 +371,8 @@ namespace Il2CppInspector.Cpp
         public override string ToString(string format = "") {
             var sb = new StringBuilder();
             
+            if (PackingBytes != 0 && Name.Length != 0)
+                sb.AppendLine($"#pragma pack(push, {PackingBytes})");
             sb.Append(ComplexValueType == ComplexValueType.Struct ? "struct " : "union ");
 
             if (AlignmentBytes != 0)
@@ -384,7 +381,7 @@ namespace Il2CppInspector.Cpp
             sb.Append(Name + (Name.Length > 0 ? " " : ""));
 
             sb.Append('{');
-            foreach (var field in Fields.Values.SelectMany(f => f)) {
+            foreach (var field in DeclarationFields ?? this.AsEnumerable()) {
                 var fieldString = field.ToString(format);
                 var suffix = ";";
                 // C-compatible enum field
@@ -412,6 +409,8 @@ namespace Il2CppInspector.Cpp
             sb.Append($"\n}}{(format == "o"? $" /* Size: 0x{SizeBytes:x2} */" : "")};");
 
             sb.Append('\n');
+            if (PackingBytes != 0 && Name.Length != 0)
+                sb.AppendLine("#pragma pack(pop)");
             return sb.ToString();
         }
     }
@@ -423,6 +422,7 @@ namespace Il2CppInspector.Cpp
         public CppType UnderlyingType { get; }
 
         public override int Size => UnderlyingType.Size;
+        public override int EffectiveAlignmentBytes => UnderlyingType.EffectiveAlignmentBytes;
 
         public CppEnumType(CppType underlyingType) : base(ComplexValueType.Enum) => UnderlyingType = underlyingType;
 
@@ -444,7 +444,16 @@ namespace Il2CppInspector.Cpp
             var sb = new StringBuilder();
             
             // Don't output " : {underlyingType.Name}" because it breaks C
-            if (format.Contains('c'))
+            if (format == "header-c") {
+                // Keep prefixed enumerators in both decompiler modes. IDAClang
+                // runs as C++ and needs a fixed base for enums and their arrays.
+                sb.AppendLine("#if defined(_IDACLANG_) && defined(__cplusplus)");
+                sb.AppendLine($"enum {Name} : {UnderlyingType.Name} {{");
+                sb.AppendLine("#else");
+                sb.AppendLine($"enum {Name} {{");
+                sb.Append("#endif");
+            }
+            else if (format.Contains('c'))
                 sb.Append($"enum {Name} {{");
             else
                 sb.Append($"enum class {Name} : {UnderlyingType.Name} {{");

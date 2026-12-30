@@ -15,6 +15,9 @@ namespace Il2CppInspector.Cpp
         // The type of the field
         public CppType Type { get; }
 
+        // Absent for synthetic fields and parsed runtime headers.
+        public Reflection.FieldInfo SourceField { get; internal init; }
+
         // Whether the field is const
         public bool IsConst { get; }
 

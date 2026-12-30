@@ -101,30 +101,31 @@ namespace Il2CppInspector.Cpp.UnityHeaders
         public static UnityHeaders GetHeadersForVersion(UnityVersion version) =>
             new UnityHeaders(GetTypeHeaderForVersion(version), GetAPIHeaderForVersion(version));
 
-// Get the most specific (latest-starting) header which supports the given Unity version.
-// Header ranges may overlap because some older ranges have no upper bound.
-public static UnityResource GetTypeHeaderForVersion(UnityVersion version) =>
-    GetAllTypeHeaders()
-        .Where(r => r.VersionRange.Contains(version))
-        .OrderByDescending(r => (
-            r.VersionRange.Min.Major,
-            r.VersionRange.Min.Minor,
-            r.VersionRange.Min.Update,
-            (int)r.VersionRange.Min.BuildType,
-            r.VersionRange.Min.BuildNumber))
-        .First();
+        // Open-ended ranges overlap. UnityVersion.CompareTo treats unspecified
+        // build suffixes as wildcards, so sort by the individual components.
+        private static IEnumerable<UnityResource> MatchingHeaders(IEnumerable<UnityResource> headers, UnityVersion version) =>
+            headers.Where(r => r.VersionRange.Contains(version))
+                .OrderByDescending(r => {
+                    var min = r.VersionRange.Min;
+                    return (min.Major, min.Minor, min.Update, min.BuildType, min.BuildNumber);
+                });
 
-// Get the most specific (latest-starting) API header which supports the given Unity version.
-public static UnityResource GetAPIHeaderForVersion(UnityVersion version) =>
-    GetAllAPIHeaders()
-        .Where(r => r.VersionRange.Contains(version))
-        .OrderByDescending(r => (
-            r.VersionRange.Min.Major,
-            r.VersionRange.Min.Minor,
-            r.VersionRange.Min.Update,
-            (int)r.VersionRange.Min.BuildType,
-            r.VersionRange.Min.BuildNumber))
-        .First();
+        public static UnityHeaders GetHeadersForVersion(UnityVersion version, StructVersion metadataVersion) {
+            var candidates = MatchingHeaders(GetAllTypeHeaders(), version)
+                .Select(r => (Header: r, Metadata: GetMetadataVersionFromFilename(r.Name)))
+                .ToArray();
+            // A binary may encode a minor variant as a tag (e.g. 29.0-2022).
+            var typeHeader = candidates.FirstOrDefault(c => c.Metadata == metadataVersion).Header
+                ?? candidates.FirstOrDefault(c => c.Metadata.Major == metadataVersion.Major).Header
+                ?? candidates.First().Header;
+            return new UnityHeaders(typeHeader, GetAPIHeaderForVersion(version));
+        }
+
+        public static UnityResource GetTypeHeaderForVersion(UnityVersion version) =>
+            MatchingHeaders(GetAllTypeHeaders(), version).First();
+
+        public static UnityResource GetAPIHeaderForVersion(UnityVersion version) =>
+            MatchingHeaders(GetAllAPIHeaders(), version).First();
 
         // Guess which header file(s) correspond to the given metadata+binary.
         // Note that this may match multiple headers due to structural changes between versions

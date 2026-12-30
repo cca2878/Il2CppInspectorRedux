@@ -396,7 +396,8 @@ namespace Il2CppInspector.Outputs
                     if (field.IsNotSerialized)
                         sb.Append(prefix + "\t[NonSerialized]\n");
 
-                    if (field.IsThreadStatic)
+                    // Recent metadata can retain the original attribute too.
+                    if (field.IsThreadStatic && !field.GetCustomAttributes("System.ThreadStaticAttribute").Any())
                         sb.Append(prefix + "\t[ThreadStatic]\n");
 
                     // Attributes
@@ -406,10 +407,11 @@ namespace Il2CppInspector.Outputs
                     sb.Append(field.GetModifierString());
 
                     // Fixed buffers
-                    if (field.GetCustomAttributes(FBAttribute).Any()) {
-                        if (!SuppressMetadata)
-                            sb.Append($"/* {field.GetCustomAttributes(FBAttribute)[0].VirtualAddress.ToAddressString()} */ ");
-                        sb.Append($"{field.FieldType.DeclaredFields[0].FieldType.GetScopedCSharpName(scope)} {field.CSharpName}[0]"); // FixedElementField
+                    if (field.FixedBufferLength is int length) {
+                        var attribute = field.GetCustomAttributes(FBAttribute)[0];
+                        if (!SuppressMetadata && attribute.VirtualAddress.Start != 0)
+                            sb.Append($"/* {attribute.VirtualAddress.ToAddressString()} */ ");
+                        sb.Append($"{field.FieldType.DeclaredFields[0].FieldType.GetScopedCSharpName(scope)} {field.CSharpName}[{length}]");
                     }
                     // Regular fields
                     else
@@ -419,14 +421,13 @@ namespace Il2CppInspector.Outputs
                     sb.Append(";");
                     // Don't output field indices for const fields (they don't have any storage)
                     // or open generic types (they aren't known until runtime)
-                    if (!field.IsLiteral && !SuppressMetadata && !type.ContainsGenericParameters)
+                    if (!SuppressMetadata && field.OffsetStatus == FieldOffsetStatus.Known)
                         sb.Append($" // 0x{(uint) field.Offset:X2}");
                     // Output metadata file offset for const fields
                     if (field.IsLiteral && !SuppressMetadata)
                         sb.Append($" // Metadata: {field.DefaultValueMetadataAddress.ToAddressString()}");
                     // For static array initializers, output metadata address and preview
-                    if (field.HasFieldRVA && !SuppressMetadata) {
-                        var preview = model.Package.Metadata.ReadBytes((long) field.DefaultValueMetadataAddress, field.FieldType.Sizes.NativeSize);
+                    if (!SuppressMetadata && field.ReadInitializer() is { } preview) {
                         sb.Append($" // Static value (base64): {Convert.ToBase64String(preview)} - Metadata: {field.DefaultValueMetadataAddress.ToAddressString()}");
                     }
                     sb.Append("\n");

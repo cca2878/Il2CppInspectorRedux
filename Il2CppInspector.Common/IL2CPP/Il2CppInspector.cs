@@ -67,7 +67,48 @@ namespace Il2CppInspector
         public Dictionary<int, byte[]> AssemblyPublicKeys => Metadata.AssemblyPublicKeys;
         public Dictionary<int, (ulong, object)> FieldDefaultValue { get; } = new Dictionary<int, (ulong, object)>();
         public Dictionary<int, (ulong, object)> ParameterDefaultValue { get; } = new Dictionary<int, (ulong, object)>();
+        // Indexed by global field definition. All uint bit patterns, including
+        // 0xffffffff, are distinct from an unavailable or conflicting entry.
+        public const long MissingFieldOffset = -1;
+        public const long ConflictingFieldOffset = -2;
         public List<long> FieldOffsets { get; }
+
+        private List<long> ReadFieldOffsets() {
+            var result = Enumerable.Repeat(MissingFieldOffset, Fields.Length).ToList();
+            if (!Binary.FieldOffsets.IsDefault) {
+                for (int i = 0; i < Math.Min(result.Count, Binary.FieldOffsets.Length); i++)
+                    result[i] = Binary.FieldOffsets[i];
+                return result;
+            }
+
+            var pointers = Binary.FieldOffsetPointers;
+            for (int i = 0; i < TypeDefinitions.Length; i++) {
+                var def = TypeDefinitions[i];
+                int start = def.FieldIndex;
+                int count = def.FieldCount;
+                if (count == 0)
+                    continue;
+                if (start < 0 || start > result.Count - count)
+                    throw new InvalidDataException($"Invalid field range for type definition {i}");
+
+                if (pointers == null || i >= pointers.Length || pointers[i] == 0)
+                    continue;
+
+                var address = (ulong)pointers[i];
+                int bytes = count * sizeof(uint);
+                if (!Binary.TryMapLayoutData(address, bytes, out var position))
+                    continue;
+
+                var offsets = BinaryImage.ReadArray<uint>(position, count);
+                for (int j = 0; j < count; j++) {
+                    long previous = result[start + j];
+                    result[start + j] = previous == MissingFieldOffset || previous == offsets[j]
+                        ? offsets[j] : ConflictingFieldOffset;
+                }
+            }
+            return result;
+        }
+
         public ImmutableArray<Il2CppType> TypeReferences => Binary.TypeReferences;
         public Dictionary<ulong, int> TypeReferenceIndicesByAddress => Binary.TypeReferenceIndicesByAddress;
         public ImmutableArray<Il2CppGenericInst> GenericInstances => Binary.GenericInstances;
@@ -84,17 +125,14 @@ namespace Il2CppInspector
         public IFileFormatStream BinaryImage => Binary.Image;
 
         private (ulong MetadataAddress, object Value)? getDefaultValue(int typeIndex, int dataIndex) {
-            // No default
-            if (dataIndex == -1)
+            // A missing default has no address, including in the preview exporters.
+            if (dataIndex < 0 || dataIndex >= Metadata.FieldAndParameterDefaultValueDataSize)
                 return (0ul, null);
 
-            // Get pointer in binary to default value
-            var pValue = Metadata.FieldAndParameterDefaultValueDataOffset + dataIndex;
+            long pValue = (long)Metadata.FieldAndParameterDefaultValueDataOffset + dataIndex;
+            if (pValue <= 0 || pValue >= Metadata.Length)
+                return (0ul, null);
             var typeRef = TypeReferences[typeIndex];
-
-            // Default value is null
-            if (pValue == 0)
-                return (0ul, null);
 
             Metadata.Position = pValue;
             var value = BlobReader.GetConstantValueFromBlob(this, typeRef.Type, Metadata);
@@ -217,37 +255,7 @@ namespace Il2CppInspector
             foreach (var pdv in Metadata.ParameterDefaultValues)
                 ParameterDefaultValue.Add(pdv.ParameterIndex, ((ulong,object)) getDefaultValue(pdv.TypeIndex, pdv.DataIndex));
 
-            // Get all field offsets
-            if (Binary.FieldOffsets != null) {
-                FieldOffsets = Binary.FieldOffsets.Select(x => (long) x).ToList();
-            }
-
-            // Convert pointer list into fields
-            else {
-                var offsets = new Dictionary<int, long>();
-                for (var i = 0; i < TypeDefinitions.Length; i++) {
-                    var def = TypeDefinitions[i];
-                    var pFieldOffsets = Binary.FieldOffsetPointers[i];
-                    if (pFieldOffsets != 0) 
-                    {
-                        // If the target address range is not mapped in the file, assume zeroes
-                        if (BinaryImage.TryMapVATR((ulong)pFieldOffsets, out var fieldOffsetPosition))
-                        {
-                            BinaryImage.Position = fieldOffsetPosition;
-                            var fieldOffsets = BinaryImage.ReadArray<uint>(def.FieldCount);
-                            for (var fieldIndex = 0; fieldIndex < def.FieldCount; fieldIndex++)
-                                offsets.Add(def.FieldIndex + fieldIndex, fieldOffsets[fieldIndex]);
-                        }
-                        else
-                        {
-                            for (var fieldIndex = 0; fieldIndex < def.FieldCount; fieldIndex++)
-                                offsets.Add(def.FieldIndex + fieldIndex, 0);
-                        }
-                    }
-                }
-
-                FieldOffsets = offsets.OrderBy(x => x.Key).Select(x => x.Value).ToList();
-            }
+            FieldOffsets = ReadFieldOffsets();
 
             // Build list of custom attribute generators
             if (Version < MetadataVersions.V270)
@@ -368,25 +376,26 @@ namespace Il2CppInspector
             return (start, FunctionAddresses[start]);
         }
 
-        // Get a concrete generic method pointer if available
-        public (ulong Start, ulong End)? GetGenericMethodPointer(Il2CppMethodSpec spec) {
-            if (Version < MetadataVersions.V1080)
-            {
-                if (GenericMethodPointers.TryGetValue(spec, out var start))
-                {
-                    return (start, FunctionAddresses[start]);
-                }
-            }
-            else
-            {
-                if (Metadata.GenericMethodTable.TryGetValue(spec, out var functions))
-                {
-                    var addr = Binary.AllGenericMethodPointers[functions.MethodIndex];
-                    return (addr, FunctionAddresses[addr]);
-                }
-            }
+        // An entry can exist without compiled code. Preserve its identity for
+        // references and naming without treating the start of the image as code.
+        internal bool HasGenericRegistration(Il2CppMethodSpec spec) =>
+            Version < MetadataVersions.V1080 ? GenericMethodPointers.ContainsKey(spec)
+                : Metadata.GenericMethodTable.ContainsKey(spec);
 
-            return null;
+        public (ulong Start, ulong End)? GetGenericMethodPointer(Il2CppMethodSpec spec) {
+            ulong start;
+            if (Version < MetadataVersions.V1080) {
+                if (!GenericMethodPointers.TryGetValue(spec, out start))
+                    return null;
+            } else {
+                if (!Metadata.GenericMethodTable.TryGetValue(spec, out var functions)
+                    || (uint)(int)functions.MethodIndex >= Binary.AllGenericMethodPointers.Length)
+                    return null;
+                start = Binary.AllGenericMethodPointers[functions.MethodIndex];
+            }
+            if (start == 0)
+                return null;
+            return (start, FunctionAddresses[start]);
         }
 
         public int GetGenericInvokerIndex(Il2CppMethodSpec spec)
@@ -416,11 +425,16 @@ namespace Il2CppInspector
             if (Version < MetadataVersions.V1080)
             {
                 // Version >= 24.2
-                return Binary.MethodInvokerIndices[module][(int)methodInModule - 1];
+                if (!Binary.MethodInvokerIndices.TryGetValue(module, out var indices) || indices.IsDefault
+                    || methodInModule == 0 || methodInModule > indices.Length)
+                    return -1;
+                return indices[(int)methodInModule - 1];
             }
 
             // v108+
-            return Metadata.InvokerIndices[image.InvokerIndicesStart + (int)methodInModule - 1];
+            long slot = (long)image.InvokerIndicesStart + methodInModule - 1;
+            return image.InvokerIndicesStart < 0 || methodInModule == 0 || slot >= Metadata.InvokerIndices.Length
+                ? -1 : Metadata.InvokerIndices[(int)slot];
         }
 
         public MetadataUsage[] GetVTable(Il2CppTypeDefinition definition) {

@@ -11,10 +11,13 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using Il2CppInspector.IL2CPP;
+using Il2CppInspector.Next;
 using Il2CppInspector.Next.Metadata;
 
 namespace Il2CppInspector.Reflection {
-    public class FieldInfo : MemberInfo // L-TODO: Add support for [ThreadLocal] fields
+    public enum FieldOffsetStatus { Unknown, Known, Conflict }
+
+    public class FieldInfo : MemberInfo
     {
         // IL2CPP-specific data
         public Il2CppFieldDefinition Definition { get; }
@@ -22,17 +25,49 @@ namespace Il2CppInspector.Reflection {
         // Root definition: the field with Definition != null
         protected readonly FieldInfo rootDefinition;
 
-        // Offsets for reference types start at 0x8 or 0x10 due to Il2CppObject "header" containing 2 pointers
-        // Value types don't have this header but the offsets are still stored as starting at 0x8 or 0x10, so we have to subtract this
-        // Open generic types have offsets that aren't known until runtime
-        private readonly long rawOffset;
-        public long Offset => DeclaringType.ContainsGenericParameters? 0 :
-            rawOffset - (DeclaringType.IsValueType && !IsStatic? (Assembly.Model.Package.BinaryImage.Bits / 8) * 2 : 0);
+        // Definition evidence is retained even when it cannot locate an instantiated field.
+        public uint? RawOffset { get; }
+        public FieldOffsetStatus OffsetStatus { get; }
+        public long Offset { get; } = Il2CppInspector.MissingFieldOffset;
 
         public bool HasFieldRVA => (Attributes & FieldAttributes.HasFieldRVA) != 0;
         public ulong DefaultValueMetadataAddress { get; }
 
+        // No length or no address means that a preview is unavailable.
+        // Readers must not spill from the default data into another section.
+        public byte[] ReadInitializer() {
+            if (!HasFieldRVA || DefaultValueMetadataAddress == 0)
+                return null;
+            var metadata = Assembly.Model.Package.Metadata;
+            int length = FieldType.Sizes.NativeSize;
+            long start = metadata.FieldAndParameterDefaultValueDataOffset;
+            long end = Math.Min(metadata.Length, start + metadata.FieldAndParameterDefaultValueDataSize);
+            long offset = (long)DefaultValueMetadataAddress;
+            if (start < 0 || length <= 0 || offset < start || offset > end - length)
+                return null;
+            var bytes = metadata.ReadBytes(offset, length);
+            return bytes.Length == length ? bytes : null;
+        }
+
         public bool IsThreadStatic { get; }
+
+        // Use the attribute on the owner, not a compiler-specific wrapper name.
+        public int? FixedBufferLength {
+            get {
+                var args = GetCustomAttributes("System.Runtime.CompilerServices.FixedBufferAttribute")
+                    .FirstOrDefault()?.CtorInfo?.Arguments;
+                if (args is not [{ Value: TypeInfo element }, { Value: int length }] || length <= 0
+                    || !FieldType.IsValueType || FieldType.IsGenericType
+                    || FieldType.DeclaredFields is not [var first] || first.IsStatic
+                    || first.FieldType != element || !element.IsPrimitive || first.Offset != 0)
+                    return null;
+                int header = 2 * (Assembly.Model.Package.BinaryImage.Bits / 8);
+                long width = (long)element.Sizes.InstanceSize - header;
+                long bytes = (long)FieldType.Sizes.InstanceSize - header;
+                return width > 0 && bytes > 0 && bytes == FieldType.Sizes.NativeSize && width * length == bytes
+                    ? length : null;
+            }
+        }
 
         // Custom attributes for this member
         public override IEnumerable<CustomAttributeData> CustomAttributes => CustomAttributeData.GetCustomAttributes(rootDefinition);
@@ -104,13 +139,6 @@ namespace Il2CppInspector.Reflection {
             Index = fieldIndex;
             Name = pkg.Strings[Definition.NameIndex];
 
-            rawOffset = pkg.FieldOffsets[fieldIndex];
-            if (0 > rawOffset)
-            {
-                IsThreadStatic = true;
-                rawOffset &= ~0x80000000;
-            }
-
             rootDefinition = this;
 
             fieldTypeReference = TypeRef.FromReferenceIndex(Assembly.Model, Definition.TypeIndex);
@@ -118,6 +146,32 @@ namespace Il2CppInspector.Reflection {
 
             // Copy attributes
             Attributes = (FieldAttributes) fieldType.Attrs;
+
+            var raw = pkg.FieldOffsets[fieldIndex];
+            if (raw == Il2CppInspector.ConflictingFieldOffset)
+                OffsetStatus = FieldOffsetStatus.Conflict;
+            if (raw is >= 0 and <= uint.MaxValue) {
+                RawOffset = (uint)raw;
+                // MetadataCache::GetFieldOffsetFromIndexLocked uses bit 31 on
+                // signed static offsets. Do not reinterpret older sentinel tables.
+                // GenericClass copies the definition's THREAD_STATIC_FIELD_OFFSET
+                // sentinel before laying out each instantiation's TLS block.
+                IsThreadStatic = IsStatic && !IsLiteral && raw >= 0x80000000
+                    && (raw != uint.MaxValue || declaringType.IsGenericType)
+                    && pkg.Version >= MetadataVersions.V241 && pkg.Version <= MetadataVersions.V310;
+                if (!IsLiteral && !declaringType.IsGenericType && raw != uint.MaxValue) {
+                    var offset = IsThreadStatic ? raw & int.MaxValue : raw;
+                    if (!IsStatic && declaringType.IsValueType)
+                        offset -= 2 * (pkg.BinaryImage.Bits / 8);
+                    if (offset < 0 || (!IsThreadStatic && raw > int.MaxValue)
+                        || (IsThreadStatic && offset >= declaringType.Sizes.ThreadStaticFieldsSize))
+                        OffsetStatus = FieldOffsetStatus.Conflict;
+                    else {
+                        OffsetStatus = FieldOffsetStatus.Known;
+                        Offset = offset;
+                    }
+                }
+            }
 
             // Default initialization value if present
             if (pkg.FieldDefaultValue.TryGetValue(fieldIndex, out (ulong address, object variant) value)) {
@@ -131,6 +185,12 @@ namespace Il2CppInspector.Reflection {
                 throw new ArgumentException("Argument must be a bare field definition");
 
             rootDefinition = fieldDef;
+            Index = fieldDef.Index;
+            MetadataToken = fieldDef.MetadataToken;
+            RawOffset = fieldDef.RawOffset;
+            IsThreadStatic = fieldDef.IsThreadStatic;
+            // A definition does not specify the layout of a constructed generic.
+
 
             Name = fieldDef.Name;
             Attributes = fieldDef.Attributes;
@@ -164,7 +224,7 @@ namespace Il2CppInspector.Reflection {
                 modifiers.Append("unsafe ");
             if (IsPinvokeImpl)
                 modifiers.Append("extern ");
-            if (GetCustomAttributes("System.Runtime.CompilerServices.FixedBufferAttribute").Any())
+            if (FixedBufferLength.HasValue)
                 modifiers.Append("fixed ");
             return modifiers.ToString();
         }

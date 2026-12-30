@@ -241,8 +241,21 @@ namespace Il2CppInspector.Outputs
                 Attributes = (TypeAttributes)type.Attributes
             };
             
-            if (mType.IsExplicitLayout || mType.IsSequentialLayout)
-                mType.ClassLayout = new ClassLayoutUser(1, (uint)type.Sizes.NativeSize);
+            if (mType.IsExplicitLayout || mType.IsSequentialLayout) {
+                var flags = type.Definition.Bitfield;
+                // StructLayoutPack reads the specified packing code, not the
+                // effective alignment. A zero CLI packing size selects the default.
+                var code = (int)flags.SpecifiedPackingSize;
+                ushort pack = 0;
+                var size = Math.Max(0, type.Sizes.NativeSize);
+                if (model.Package.Version >= MetadataVersions.V272 && model.Package.Version <= MetadataVersions.V310) {
+                    if (!flags.DefaultPackingSize && code is >= 1 and <= 8)
+                        pack = (ushort)(1 << (code - 1));
+                    if (flags.DefaultClassSize)
+                        size = 0;
+                }
+                mType.ClassLayout = new ClassLayoutUser(pack, (uint)size);
+            }
 
             // Add nested types
             foreach (var nestedType in type.DeclaredNestedTypes)
@@ -302,14 +315,15 @@ namespace Il2CppInspector.Outputs
 
             if (model.Package.Version >= MetadataVersions.V1040)
             {
-                // L-TODO: Verify if we actually need to add the attribute ourselves; it might just be preserved
-                if (type.HasInlineArray && inlineArrayAttribute != null)
+                if (type.HasInlineArray && inlineArrayAttribute != null
+                    && model.Package.TypeInlineArrays.TryGetValue(type.Index, out int length) && length > 0
+                    && !type.CustomAttributes.Any(a => a.AttributeType == inlineArrayAttribute))
                 {
                     var typeRef = GetTypeRef(module, inlineArrayAttribute);
                     var ctorRef = new MemberRefUser(typeRef.Module, ".ctor",
                         MethodSig.CreateInstance(module.CorLibTypes.Void, module.CorLibTypes.Int32), typeRef);
                     mType.CustomAttributes.Add(new CustomAttribute(ctorRef, new CAArgument[] {
-                        new(module.CorLibTypes.Int32, type.InlineArrayLength)
+                        new(module.CorLibTypes.Int32, length)
                     }));
                 }
             }
@@ -335,22 +349,26 @@ namespace Il2CppInspector.Outputs
             else if (field.HasFieldRVA || field.IsLiteral)
                 mField.AddAttribute(module, metadataOffsetAttribute, ("Offset", $"0x{field.DefaultValueMetadataAddress:X8}"));
 
-            // Static array initializer preview
             if (field.HasFieldRVA) {
-                // Attempt to get field size
-
-                var fieldSize = field.FieldType.Sizes.NativeSize;
-                var preview = model.Package.Metadata.ReadBytes((long) field.DefaultValueMetadataAddress, fieldSize);
-
-                mField.InitialValue = preview;
-                mField.AddAttribute(module, metadataPreviewAttribute, ("Data", Convert.ToHexString(preview)));
+                if (field.ReadInitializer() is { } preview) {
+                    mField.InitialValue = preview;
+                    mField.AddAttribute(module, metadataPreviewAttribute, ("Data", Convert.ToHexString(preview)));
+                } else {
+                    // Emitting HasFieldRVA without the corresponding data produces an invalid shim.
+                    mField.HasFieldRVA = false;
+                }
             }
 
             // Field offset
-            if (!field.IsStatic)
-                mField.AddAttribute(module, fieldOffsetAttribute, ("Offset", $"0x{field.Offset:X2}"));
-            else if (!field.IsLiteral)
-                mField.AddAttribute(module, staticFieldOffsetAttribute, ("ThreadStatic", field.IsThreadStatic), ("Offset", $"0x{field.Offset:X2}"));
+            if (field.OffsetStatus == FieldOffsetStatus.Known) {
+                if (!field.IsStatic) {
+                    if (mType.IsExplicitLayout && field.DeclaringType.IsValueType)
+                        mField.FieldOffset = (uint)field.Offset;
+                    mField.AddAttribute(module, fieldOffsetAttribute, ("Offset", $"0x{field.Offset:X2}"));
+                }
+                else
+                    mField.AddAttribute(module, staticFieldOffsetAttribute, ("ThreadStatic", field.IsThreadStatic), ("Offset", $"0x{field.Offset:X2}"));
+            }
 
             // Add token attribute
             mField.AddAttribute(module, tokenAttribute, ("Token", $"0x{field.MetadataToken:X8}"));
@@ -720,6 +738,11 @@ namespace Il2CppInspector.Outputs
                 foreach (var type in asm.DefinedTypes.Where(t => !t.IsNested))
                     AddType(modules[asm], type);
             }
+
+            // All top-level and nested type identities are now stable. Avoid
+            // scanning the whole module for each signature imported by dnlib.
+            foreach (var module in modules.Values)
+                module.EnableTypeDefFindCache = true;
 
             foreach (var asm in model.Assemblies)
             {
