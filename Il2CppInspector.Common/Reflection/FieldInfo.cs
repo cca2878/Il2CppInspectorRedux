@@ -35,6 +35,24 @@ namespace Il2CppInspector.Reflection {
 
         public bool IsThreadStatic { get; }
 
+        // Use the attribute on the owner, not a compiler-specific wrapper name.
+        public int? FixedBufferLength {
+            get {
+                var args = GetCustomAttributes("System.Runtime.CompilerServices.FixedBufferAttribute")
+                    .FirstOrDefault()?.CtorInfo?.Arguments;
+                if (args is not [{ Value: TypeInfo element }, { Value: int length }] || length <= 0
+                    || !FieldType.IsValueType || FieldType.IsGenericType
+                    || FieldType.DeclaredFields is not [var first] || first.IsStatic
+                    || first.FieldType != element || !element.IsPrimitive || first.Offset != 0)
+                    return null;
+                int header = 2 * (Assembly.Model.Package.BinaryImage.Bits / 8);
+                long width = (long)element.Sizes.InstanceSize - header;
+                long bytes = (long)FieldType.Sizes.InstanceSize - header;
+                return width > 0 && bytes > 0 && bytes == FieldType.Sizes.NativeSize && width * length == bytes
+                    ? length : null;
+            }
+        }
+
         // Custom attributes for this member
         public override IEnumerable<CustomAttributeData> CustomAttributes => CustomAttributeData.GetCustomAttributes(rootDefinition);
 

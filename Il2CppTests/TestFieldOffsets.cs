@@ -220,4 +220,81 @@ public class TestFieldOffsets
         var usage = new MetadataUsage(Il2CppMetadataUsageType.FieldInfo, 0);
         Assert.That(model.GetMetadataUsageName(usage), Is.EqualTo(closed.Name + ".Second"));
     }
+
+    // One wrapper field; a second view at +4 exercises nested overlapping
+    // records. The field and wrapper deliberately have no naming convention.
+    private static TypeModel StorageModel(uint wrapperBits, int wrapperSize, int? count, bool empty = false) {
+        var package = Load(null, empty ? [16, 20] : [16, 16, 20], (metadata, binary) => {
+            string[] names = ["System", "Object", "UInt32", "Data", "Envelope",
+                "System.Runtime.CompilerServices", "FixedBufferAttribute"];
+            for (int i = 0; i < names.Length; i++)
+                metadata.Strings[i + 4] = names[i];
+            metadata.Images = [Record<Il2CppImageDefinition>(("NameIndex", 1), ("TypeCount", 5u))];
+            metadata.Types = [
+                Type(5, 0), Type(6, 1), Type(7, wrapperBits, empty ? 0 : 1, TypeAttributes.SequentialLayout),
+                Type(8, 1, 2, TypeAttributes.ExplicitLayout, empty ? 0 : 1), Type(10, 0)
+            ];
+            var hostField = Record<Il2CppFieldDefinition>(("NameIndex", 2), ("TypeIndex", 2), ("Token", 0x04000002u));
+            metadata.Fields = empty ? [hostField, metadata.Fields[3]] : [metadata.Fields[2], hostField, metadata.Fields[3]];
+            binary.Set("TypeReferences", new[] { 0, 1, 2, 3 }.Select(index => new Il2CppType {
+                Type = index == 0 ? Il2CppTypeEnum.IL2CPP_TYPE_CLASS : Il2CppTypeEnum.IL2CPP_TYPE_VALUETYPE,
+                Data = new() { Value = (ulong)index }
+            }).ToImmutableArray());
+            binary.Set("TypeDefinitionSizes", new[] { 0, 4, wrapperSize, 12, 0 }.Select(n =>
+                new Il2CppTypeDefinitionSizes { InstanceSize = (uint)(16 + n), NativeSize = n }).ToImmutableArray());
+        });
+        var model = new TypeModel(package);
+        if (count is int length) {
+            package.AttributeIndicesByToken[0] = new() { [0x04000002] = 0 };
+            model.AttributesByDataIndices[0] = [new() {
+                AttributeType = model.TypesByDefinitionIndex[4],
+                CtorInfo = new() { Arguments = [new() { Value = model.TypesByDefinitionIndex[1] }, new() { Value = length }] }
+            }];
+        }
+        return model;
+
+        static Il2CppTypeDefinition Type(int name, uint bits, int count = 0, TypeAttributes layout = 0, int first = 0) =>
+            Record<Il2CppTypeDefinition>(("NameIndex", name), ("NamespaceIndex", name == 10 ? 9 : 4),
+                ("FieldCount", (ushort)count), ("FieldIndex", first), ("ParentIndex", -1),
+                ("DeclaringTypeIndex", name == 7 ? 3 : -1), ("GenericContainerIndex", -1),
+                ("Flags", layout), ("Bitfield", MemoryMarshal.Read<Il2CppTypeDefinitionBitfield>(BitConverter.GetBytes(bits))));
+    }
+
+    [TestCase(3, 12)]
+    [TestCase(0, 4)]
+    [TestCase(4, 4)]
+    [TestCase(int.MaxValue, 4)]
+    public void FixedBufferRequiresMatchingElementAndExtent(int length, int expected) {
+        var model = StorageModel(1, 12, length);
+        var app = new AppModel(model, false).Build(new UnityVersion("6000.0.58f2"));
+        var storage = app.Types[model.TypesByDefinitionIndex[2]].CppValueType;
+        Assert.That(storage.SizeBytes, Is.EqualTo(expected));
+        Assert.That(storage.ToString("").Contains("First[3]"), Is.EqualTo(length == 3));
+        var host = app.Types[model.TypesByDefinitionIndex[3]].CppValueType;
+        Assert.That(host.ToString("").Contains("union {"), Is.EqualTo(length == 3));
+        if (length == 3) {
+            Assert.That(host["Second"].OffsetBytes, Is.EqualTo(4));
+            Assert.That(host.EffectiveAlignmentBytes, Is.EqualTo(4));
+        }
+    }
+
+    [TestCase(1u, 11)]
+    [TestCase(2049u, 1)]
+    public void EmptySequentialStorageRequiresDeclaredSize(uint flags, int expected) {
+        var model = StorageModel(flags, 11, null, empty: true);
+        var app = new AppModel(model, false).Build(new UnityVersion("6000.0.58f2"));
+        var value = app.Types[model.TypesByDefinitionIndex[2]].CppValueType;
+        Assert.That(value.SizeBytes, Is.EqualTo(expected));
+        Assert.That(value.AsArray(3).SizeBytes, Is.EqualTo(3 * expected));
+    }
+
+    [Test]
+    public void PackingIsScopedToTheWrapper() {
+        var model = StorageModel(1 | (2u << 6) | (2u << 12), 12, 3);
+        var app = new AppModel(model, false).Build(new UnityVersion("6000.0.58f2"));
+        var value = app.Types[model.TypesByDefinitionIndex[2]].CppValueType;
+        Assert.That(value.EffectiveAlignmentBytes, Is.EqualTo(2));
+        Assert.That(value.ToString(""), Does.Contain("#pragma pack(push, 2)").And.Contain("#pragma pack(pop)"));
+        Assert.That(app.Types[model.TypesByDefinitionIndex[3]].CppValueType.EffectiveAlignmentBytes, Is.EqualTo(4));
+    }
 }

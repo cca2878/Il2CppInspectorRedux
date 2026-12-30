@@ -1,47 +1,45 @@
 using Il2CppInspector.Reflection;
-using Il2CppInspector.Next;
-using Il2CppInspector.Next.Metadata;
 
 namespace Il2CppInspector.Cpp;
 
 // Keep the query model flat. Only the declaration needs anonymous overlap views.
 internal static class CppExplicitLayout
 {
-    public static string Apply(CppComplexType target, TypeInfo type, CppTypeCollection types, CppNamespace ns) {
-        var version = type.Assembly.Model.Package.Version;
-        if (type.IsGenericType || types.WordSize != 64 || version < MetadataVersions.V272 || version > MetadataVersions.V310)
-            return "Generic or unverified target ABI";
-
-        int size = type.Sizes.NativeSize;
-        if (size <= 0 || size > int.MaxValue / 8 || type.Sizes.InstanceSize != size + 2 * (types.WordSize / 8))
+    public static string Apply(CppComplexType target, TypeInfo type, CppTypeCollection types, CppNamespace ns,
+        int size, int packing) {
+        int native = type.Sizes.NativeSize;
+        if (size <= 0 || (native > 0 && native != size))
             return "Missing or inconsistent unboxed size";
 
         var fields = target.OrderBy(f => f.SourceField.Offset).ToArray();
         var flags = type.Definition.Bitfield;
-        if (fields.Length == 0 && flags.DefaultClassSize)
+        if (fields.Length == 0 && (flags.DefaultClassSize || native != size))
             return "No explicit storage size";
 
+        int Align(CppField f) => packing == 0 ? f.Type.EffectiveAlignmentBytes
+            : Math.Min(packing, f.Type.EffectiveAlignmentBytes);
         int alignment = 1;
+        int extent = 0;
         foreach (var f in fields) {
             if (f.SourceField.OffsetStatus != FieldOffsetStatus.Known)
                 return "Unknown or conflicting field offset";
-            // Only accept scalar types whose size determines natural alignment.
-            if (f.Type.GetType() != typeof(CppType) && f.Type is not CppEnumType)
-                return "Non-scalar field alignment";
+            if (f.Type is CppComplexType child && (child.LayoutDiagnostic != null
+                || PayloadSize(f) != child.SizeBytes))
+                return "Unverified nested value layout";
+
             int width = f.SizeBytes;
-            if (width is not (1 or 2 or 4 or 8) || f.SourceField.Offset > size - width
-                || f.SourceField.Offset % width != 0)
+            int align = Align(f);
+            if (width <= 0 || f.SourceField.Offset > size - width || f.SourceField.Offset % align != 0)
                 return "Out-of-range or unaligned field";
-            alignment = Math.Max(alignment, width);
+            alignment = Math.Max(alignment, align);
+            extent = Math.Max(extent, (int)f.SourceField.Offset + width);
         }
         if (size % alignment != 0)
             return "Incomplete tail alignment";
-        if (ReducesAlignment(flags.PackingSize)
-            || (!flags.DefaultPackingSize && ReducesAlignment(flags.SpecifiedPackingSize)))
-            return "Packing may reduce natural alignment";
+        if (native <= 0 && CppComplexType.RoundUp(extent, alignment) != size)
+            return "Missing independent evidence for trailing storage";
 
-        bool ReducesAlignment(PackingSize code) => code != PackingSize.Zero
-            && (code > PackingSize.OneHundredTwentyEight || (1 << ((int)code - 1)) < alignment);
+        int PayloadSize(CppField field) => CppValueLayout.PayloadBytes(field.SourceField.FieldType, types.WordSize);
 
         var declaration = new List<CppField>();
         var padding = ns.MakeNamer<int>(_ => "_padding");
@@ -52,11 +50,11 @@ internal static class CppExplicitLayout
         for (int i = 0; i < fields.Length;) {
             int start = (int)fields[i].SourceField.Offset;
             int end = start + fields[i].SizeBytes;
-            int regionAlignment = fields[i].SizeBytes;
+            int regionAlignment = Align(fields[i]);
             int next = i + 1;
             while (next < fields.Length && fields[next].SourceField.Offset < end) {
                 var member = fields[next++];
-                regionAlignment = Math.Max(regionAlignment, member.SizeBytes);
+                regionAlignment = Math.Max(regionAlignment, Align(member));
                 end = Math.Max(end, (int)member.SourceField.Offset + member.SizeBytes);
             }
             if (start < cursor || start % regionAlignment != 0)
@@ -68,18 +66,23 @@ internal static class CppExplicitLayout
                 declaration.Add(fields[i]);
             else {
                 var union = types.Union();
+                union.PackingBytes = packing;
+                // The outer pack pragma applies to anonymous views as well.
                 for (int j = i; j < next; j++) {
                     var member = fields[j];
                     int delta = (int)member.SourceField.Offset - start;
                     var view = delta == 0 ? union : types.Struct();
-                    if (delta != 0)
+                    if (delta != 0) {
+                        view.PackingBytes = packing;
                         view.AddField(Pad(0, delta));
+                    }
                     view.AddField(new CppField(member.Name, member.Type) { SourceField = member.SourceField });
                     if (delta != 0)
                         union.AddField("", view);
                 }
-                end = (end + regionAlignment - 1) / regionAlignment * regionAlignment;
-                union.Size = (end - start) * 8;
+                end = CppComplexType.RoundUp(end, regionAlignment);
+                if (union.SizeBytes != end - start)
+                    return "Union extent disagrees with field offsets";
                 declaration.Add(new CppField("", union) { Offset = start * 8 });
             }
             cursor = end;
@@ -98,6 +101,7 @@ internal static class CppExplicitLayout
         }
         target.Size = size * 8;
         target.AlignmentBytes = alignment;
+        target.PackingBytes = packing;
         target.DeclarationFields = declaration;
         return null;
     }

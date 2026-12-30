@@ -154,8 +154,7 @@ public class CppDeclarationGenerator
             valueType = types.Struct(name);
             var ns = CreateNamespace();
             GenerateFieldList(valueType, ns, ti);
-            if (ti.Attributes.HasFlag(System.Reflection.TypeAttributes.ExplicitLayout))
-                valueType.LayoutDiagnostic = CppExplicitLayout.Apply(valueType, ti, types, ns);
+            CppValueLayout.Apply(valueType, ti, types, ns);
 
             // Also generate the boxed form of the structure which includes the Il2CppObject header.
             boxedType = GenerateObjectStruct(name + "__Boxed", ti);

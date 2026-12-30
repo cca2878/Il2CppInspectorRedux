@@ -317,7 +317,8 @@ namespace Il2CppInspector.Cpp
         // sizeof and array stride, not the insertion point of the next member.
         private int endBits;
         private int memberAlignment = 1;
-        public override int EffectiveAlignmentBytes => Math.Max(AlignmentBytes, memberAlignment);
+        public override int EffectiveAlignmentBytes =>
+            Math.Max(AlignmentBytes, PackingBytes == 0 ? memberAlignment : Math.Min(PackingBytes, memberAlignment));
         public int PackingBytes { get; internal set; }
 
         internal int MemberAlignment(CppType type) => PackingBytes == 0
@@ -333,6 +334,7 @@ namespace Il2CppInspector.Cpp
             memberAlignment = definition.memberAlignment;
             endBits = definition.endBits;
             AlignmentBytes = definition.AlignmentBytes;
+            PackingBytes = definition.PackingBytes;
             Size = definition.Size;
             flattenedFields = null;
         }
@@ -369,7 +371,7 @@ namespace Il2CppInspector.Cpp
         public override string ToString(string format = "") {
             var sb = new StringBuilder();
             
-            if (PackingBytes != 0)
+            if (PackingBytes != 0 && Name.Length != 0)
                 sb.AppendLine($"#pragma pack(push, {PackingBytes})");
             sb.Append(ComplexValueType == ComplexValueType.Struct ? "struct " : "union ");
 
@@ -407,7 +409,7 @@ namespace Il2CppInspector.Cpp
             sb.Append($"\n}}{(format == "o"? $" /* Size: 0x{SizeBytes:x2} */" : "")};");
 
             sb.Append('\n');
-            if (PackingBytes != 0)
+            if (PackingBytes != 0 && Name.Length != 0)
                 sb.AppendLine("#pragma pack(pop)");
             return sb.ToString();
         }
