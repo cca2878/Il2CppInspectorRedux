@@ -444,7 +444,16 @@ namespace Il2CppInspector.Cpp
             var sb = new StringBuilder();
             
             // Don't output " : {underlyingType.Name}" because it breaks C
-            if (format.Contains('c'))
+            if (format == "header-c") {
+                // Keep prefixed enumerators in both decompiler modes. IDAClang
+                // runs as C++ and needs a fixed base for enums and their arrays.
+                sb.AppendLine("#if defined(_IDACLANG_) && defined(__cplusplus)");
+                sb.AppendLine($"enum {Name} : {UnderlyingType.Name} {{");
+                sb.AppendLine("#else");
+                sb.AppendLine($"enum {Name} {{");
+                sb.Append("#endif");
+            }
+            else if (format.Contains('c'))
                 sb.Append($"enum {Name} {{");
             else
                 sb.Append($"enum class {Name} : {UnderlyingType.Name} {{");

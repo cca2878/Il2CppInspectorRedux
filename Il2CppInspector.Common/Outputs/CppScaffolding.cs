@@ -335,7 +335,7 @@ namespace Il2CppInspector.Outputs
                     writeCode("#if defined(_CPLUSPLUS_)");
                     writeCode(cppType.ToString());
                     writeCode("#else");
-                    writeCode(cppType.ToString("c"));
+                    writeCode(cppType.ToString("header-c"));
                     writeCode("#endif");
                 }
                 else
