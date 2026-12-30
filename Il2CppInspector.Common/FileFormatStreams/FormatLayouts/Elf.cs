@@ -32,6 +32,9 @@ namespace Il2CppInspector
         // PHTs
         PT_LOAD = 1,
         PT_DYNAMIC = 2,
+        PT_PHDR = 6,
+        PT_GNU_EH_FRAME = 0x6474e550,
+        PT_GNU_RELRO = 0x6474e552,
 
         PF_X = 1,
         PF_W = 2,

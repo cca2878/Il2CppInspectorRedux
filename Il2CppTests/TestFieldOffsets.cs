@@ -26,7 +26,7 @@ public partial class TestFieldOffsets
             address < (ulong)Length ? (uint)address : throw new InvalidOperationException();
     }
 
-    private class Binary(Image image) : Il2CppBinary(image)
+    private class Binary(IFileFormatStream image) : Il2CppBinary(image)
     {
         protected override (ulong, ulong) ConsiderCode(IFileFormatStream image, uint loc) => throw new NotSupportedException();
         public void Set(string name, object value) => typeof(Il2CppBinary).GetProperty(name).SetValue(this, value);
@@ -43,11 +43,12 @@ public partial class TestFieldOffsets
         return (T)record;
     }
 
-    private static Il2CppInspector Load(long[] pointers, uint[] flat = null, Action<Metadata, Binary> configure = null) {
+    private static Il2CppInspector Load(long[] pointers, uint[] flat = null, Action<Metadata, Binary> configure = null,
+        IFileFormatStream input = null) {
         var image = new Image { Bits = 64, Version = MetadataVersions.V310 };
         foreach (uint value in new uint[] { 0, 0x80000008, 0, 16, 0xffffffff })
             image.Write(BitConverter.GetBytes(value));
-        var binary = new Binary(image);
+        var binary = new Binary(input ?? image);
         binary.Set("FieldOffsetPointers", pointers);
         if (flat != null)
             binary.Set("FieldOffsets", flat.ToImmutableArray());
@@ -61,7 +62,7 @@ public partial class TestFieldOffsets
             new Il2CppType { Type = Il2CppTypeEnum.IL2CPP_TYPE_CLASS }));
 
         var metadata = (Metadata)Activator.CreateInstance(typeof(Metadata), BindingFlags.Instance | BindingFlags.NonPublic, null, [null], null);
-        metadata.Version = image.Version;
+        metadata.Version = binary.Image.Version;
         metadata.Strings[0] = "";
         metadata.Strings[1] = "Example.dll";
         metadata.Strings[2] = "First";
@@ -78,7 +79,8 @@ public partial class TestFieldOffsets
         metadata.Fields = [Field(2, 0), Field(3, 0), Field(2, 1), Field(3, 1)];
         configure?.Invoke(metadata, binary);
         var package = new Il2CppInspector(binary, metadata);
-        package.MetadataUsages.Clear();
+        if (input == null)
+            package.MetadataUsages.Clear();
         return package;
 
         static Il2CppTypeDefinition Type(int name, int first) => Record<Il2CppTypeDefinition>(

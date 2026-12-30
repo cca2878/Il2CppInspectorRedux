@@ -24,7 +24,7 @@ namespace Il2CppInspector
     // https://www.psxhax.com/threads/ps4-self-spkg-file-format-documentation-detailed-for-scene-devs.6636/
     // https://wiki.henkaku.xyz/vita/images/a/a2/Vita_SDK_specifications.pdf
     // https://www.psxhax.com/threads/make-fself-gui-for-flat_zs-make_fself-py-script-by-cfwprophet.3494/
-    public class SElfReader : FileFormatStream<SElfReader>
+    public class SElfReader : FileFormatStream<SElfReader>, IMetadataUsageRegions
     {
         public override string DefaultFilename => "libil2cpp.so";
 
@@ -125,6 +125,8 @@ namespace Il2CppInspector
             return segment.p_vaddr + offset - segment.p_offset;
         }
 
-        // TODO: SElfReader.GetSections()
+        IEnumerable<MetadataUsageRegion> IMetadataUsageRegions.WritableRegions =>
+            pht.Where(p => p.p_type == (uint)Elf.PT_LOAD && ((Elf)p.p_flags & Elf.PF_W) != 0)
+                .Select(p => new MetadataUsageRegion(p.p_offset, p.p_vaddr, p.p_filesz));
     }
 }

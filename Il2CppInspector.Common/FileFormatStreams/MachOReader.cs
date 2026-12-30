@@ -57,7 +57,7 @@ namespace Il2CppInspector
 
     // We need this convoluted generic TReader declaration so that "static T FileFormatReader.Load(Stream)"
     // is inherited to MachOReader32/64 with a correct definition of T
-    public abstract class MachOReader<TWord, TReader, TConvert> : FileFormatStream<TReader>
+    public abstract class MachOReader<TWord, TReader, TConvert> : FileFormatStream<TReader>, IMetadataUsageRegions
         where TWord : struct
         where TReader : FileFormatStream<TReader>
         where TConvert : IWordConverter<TWord>, new()
@@ -67,6 +67,8 @@ namespace Il2CppInspector
         private MachOHeader<TWord> header;
         protected readonly List<MachOSection<TWord>> machoSections = new List<MachOSection<TWord>>();
         private List<Section> sections = new List<Section>();
+        private readonly List<MetadataUsageRegion> writableRegions = [];
+        IEnumerable<MetadataUsageRegion> IMetadataUsageRegions.WritableRegions => writableRegions;
         private Dictionary<string, Symbol> symbolTable;
 
         private MachOSection<TWord> funcTab;
@@ -117,6 +119,11 @@ namespace Il2CppInspector
                     // Segments
                     case MachO cmd when cmd == lc_Segment:
                         var segment = ReadObject<MachOSegmentCommand<TWord>>();
+
+                        const uint vmProtWrite = 2;
+                        if ((segment.VMInitProt & vmProtWrite) != 0)
+                            writableRegions.Add(new MetadataUsageRegion(conv.ULong(segment.ImageOffset),
+                                conv.ULong(segment.VirtualAddress), conv.ULong(segment.ImageSize)));
 
                         // Sections in each segment
                         for (int s = 0; s < segment.NumSections; s++) {

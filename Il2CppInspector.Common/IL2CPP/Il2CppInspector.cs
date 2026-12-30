@@ -176,55 +176,90 @@ namespace Il2CppInspector
 
         private List<MetadataUsage> buildLateBindingMetadataUsages()
         {
-            // plagiarism. noun - https://www.lexico.com/en/definition/plagiarism
-            //   the practice of taking someone else's work or ideas and passing them off as one's own.
-            // Synonyms: copying, piracy, theft, strealing, infringement of copyright
-
-            var methodRefMaxSize = GetMethodRefCount();
-
-            BinaryImage.Position = 0;
-            var words = BinaryImage.ReadArray<ulong>(0, (int)BinaryImage.Length / (BinaryImage.Bits / 8));
+            var image = BinaryImage;
+            var version = Version;
+            ulong width = image.Bits switch {
+                32 => 4,
+                64 => 8,
+                _ => throw new NotSupportedException("Unsupported metadata pointer width")
+            };
+            var methodRefCount = version < MetadataVersions.V1080
+                ? Binary.MethodSpecs.Length
+                : (long)Metadata.MethodSpecs.Length + Metadata.MethodSpecsOnGenericType.Length
+                    + Metadata.GenericMethodSpecsOnType.Length;
             var usages = new List<MetadataUsage>();
-
-            for (uint i = 0; i < words.Length; i++)
-            {
-                var metadataValue = words[i];
-                if (metadataValue < uint.MaxValue)
-                {
-                    var encodedToken = (uint)metadataValue;
-                    var usage = MetadataUsage.FromEncodedIndex(this, encodedToken);
-
-                    if (CheckMetadataUsageSanity(usage)
-                        && BinaryImage.TryMapFileOffsetToVA(i * ((uint)BinaryImage.Bits / 8), out var va))
-                        usages.Add(MetadataUsage.FromEncodedIndex(this, encodedToken, va));
-                }
-            }
-
+            var regions = (image as IMetadataUsageRegions)?.WritableRegions;
+            var seen = new HashSet<ulong>();
+            if (regions == null)
+                Scan(0, 0, (ulong)image.Length);
+            else
+                foreach (var region in regions.OrderBy(r => r.Offset))
+                    Scan(region.Offset, region.Address, region.Length);
             return usages;
 
-            bool CheckMetadataUsageSanity(MetadataUsage usage)
-            {
-                return usage.Type switch
-                {
-                    Il2CppMetadataUsageType.TypeInfo or Il2CppMetadataUsageType.Il2CppType => TypeReferences.Length > usage.SourceIndex,
-                    Il2CppMetadataUsageType.MethodDef => Methods.Length > usage.SourceIndex,
-                    Il2CppMetadataUsageType.FieldInfo or Il2CppMetadataUsageType.FieldRva => FieldRefs.Length > usage.SourceIndex,
-                    Il2CppMetadataUsageType.StringLiteral => StringLiterals.Length > usage.SourceIndex,
-                    Il2CppMetadataUsageType.MethodRef => methodRefMaxSize > usage.SourceIndex,
-                    _ => false,
-                };
+            void Scan(ulong offset, ulong address, ulong length) {
+                if (offset >= (ulong)image.Length)
+                    return;
+                length = Math.Min(length, (ulong)image.Length - offset);
+                // Alignment is a property of the mapped pointer, not the file.
+                var skip = (width - address % width) % width;
+                if (skip >= length)
+                    return;
+                image.Position = (long)(offset + skip);
+                for (var i = skip; i + width <= length; i += width) {
+                    ulong value = width == 4 ? image.ReadUInt32() : image.ReadUInt64();
+
+                    // InitializeRuntimeMetadata replaces odd, zero-extended
+                    // 32-bit tokens with aligned pointers. This applies only to
+                    // uninitialized slots, not to vtables or pre-v27 usage pairs.
+                    if (value >= uint.MaxValue || (value & 1) == 0)
+                        continue;
+
+                    var usage = MetadataUsage.FromEncodedIndex(this, (uint)value);
+                    if (!ValidIndex(usage) || !image.TryMapFileOffsetToVA((uint)(offset + i), out var va))
+                        continue;
+                    if (regions is not null) {
+                        // A file page may be mapped more than once. Use the VA
+                        // of the writable mapping, retaining reader exclusions.
+                        if (address > (width == 4 ? uint.MaxValue : ulong.MaxValue) - (i + width - 1))
+                            continue;
+                        va = address + i;
+                    } else if (va % width != 0 || !image.TryMapFileOffsetToVA((uint)(offset + i + width - 1), out var last)
+                        || last != va + width - 1) {
+                        continue;
+                    }
+                    // Overlapping mappings can describe one slot twice. Equal
+                    // tokens in distinct slots are still distinct usages.
+                    if (seen.Add(va))
+                        usages.Add(new MetadataUsage(usage.Type, usage.SourceIndex, va));
+                }
             }
 
-            int GetMethodRefCount()
-            {
-                if (Version < MetadataVersions.V1080)
-                {
-                    return Binary.MethodSpecs.Length;
-                }
+            bool ValidIndex(MetadataUsage usage) => usage.Type switch {
+                Il2CppMetadataUsageType.TypeInfo or Il2CppMetadataUsageType.Il2CppType => usage.SourceIndex < TypeReferences.Length,
+                Il2CppMetadataUsageType.MethodDef => usage.SourceIndex < Methods.Length,
+                Il2CppMetadataUsageType.FieldInfo => ValidField(usage.SourceIndex),
+                // v27.x has only six kinds. FieldRva appeared during v29.
+                Il2CppMetadataUsageType.FieldRva => version >= MetadataVersions.V290 && ValidField(usage.SourceIndex),
+                Il2CppMetadataUsageType.StringLiteral => usage.SourceIndex < StringLiterals.Length,
+                Il2CppMetadataUsageType.MethodRef => usage.SourceIndex < methodRefCount,
+                _ => false
+            };
 
-                return Metadata.MethodSpecs.Length
-                       + Metadata.MethodSpecsOnGenericType.Length
-                       + Metadata.GenericMethodSpecsOnType.Length;
+            bool ValidField(int index) {
+                if (index >= FieldRefs.Length)
+                    return false;
+                var field = FieldRefs[index];
+                int owner = field.TypeIndex;
+                if ((uint)owner >= TypeReferences.Length || field.FieldIndex < 0)
+                    return false;
+                var type = TypeReferences[owner];
+                // Only direct class/value references contain a definition
+                // index here. In particular, GENERICINST stores a pointer.
+                if (type.Type is not (Il2CppTypeEnum.IL2CPP_TYPE_CLASS or Il2CppTypeEnum.IL2CPP_TYPE_VALUETYPE))
+                    return true;
+                int definition = type.Data.KlassIndex;
+                return (uint)definition < TypeDefinitions.Length && field.FieldIndex < TypeDefinitions[definition].FieldCount;
             }
         }
 

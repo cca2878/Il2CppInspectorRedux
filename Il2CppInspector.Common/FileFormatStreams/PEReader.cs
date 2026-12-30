@@ -18,7 +18,7 @@ namespace Il2CppInspector
     // References:
     // PE Header file: https://github.com/dotnet/llilc/blob/master/include/clr/ntimage.h
     // PE format specification: https://docs.microsoft.com/en-us/windows/win32/debug/pe-format?redirectedfrom=MSDN
-    public class PEReader : FileFormatStream<PEReader>
+    public class PEReader : FileFormatStream<PEReader>, IMetadataUsageRegions
     {
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Auto)]
         private extern static IntPtr LoadLibrary(string lpLibFileName);
@@ -232,6 +232,11 @@ namespace Il2CppInspector
 
             return pe.ImageBase + section.VirtualAddress + offset - section.PointerToRawData;
         }
+
+        IEnumerable<MetadataUsageRegion> IMetadataUsageRegions.WritableRegions =>
+            sections.Where(s => s.PointerToRawData != 0 && (s.Characteristics & PE.IMAGE_SCN_MEM_WRITE) != 0)
+                .Select(s => new MetadataUsageRegion(s.PointerToRawData, pe.ImageBase + s.VirtualAddress,
+                    s.VirtualSize == 0 ? s.SizeOfRawData : Math.Min(s.SizeOfRawData, s.VirtualSize)));
 
         public override IEnumerable<Section> GetSections() {
             return sections.Select(s => new Section {

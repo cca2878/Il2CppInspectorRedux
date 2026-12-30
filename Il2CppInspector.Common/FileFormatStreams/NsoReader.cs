@@ -133,7 +133,7 @@ internal class ByteArrayBackingBuffer : IDisposable
     }
 }
 
-public class NsoReader : FileFormatStream<NsoReader>
+public class NsoReader : FileFormatStream<NsoReader>, IMetadataUsageRegions
 {
     public override string DefaultFilename => "main";
     public override int Bits => _is32Bit ? 32 : 64;
@@ -165,6 +165,11 @@ public class NsoReader : FileFormatStream<NsoReader>
         return true;
     }
 
+    // Init replaces the file contents with the decompressed memory image.
+    private SegmentHeader dataSegment;
+    IEnumerable<MetadataUsageRegion> IMetadataUsageRegions.WritableRegions =>
+        [new(dataSegment.MemoryOffset, ImageBase + dataSegment.MemoryOffset, dataSegment.Size)];
+
     private readonly ByteArrayBackingBuffer _mappedExecutable = new();
     private FrozenDictionary<DynamicTag, ulong> _dynamicEntries = FrozenDictionary<DynamicTag, ulong>.Empty;
     private ImmutableArray<(ulong Start, ulong End)> _relocationEntryRegions = [];
@@ -173,6 +178,7 @@ public class NsoReader : FileFormatStream<NsoReader>
     private void LoadInternal()
     {
         var header = ReadVersionedObject<NsoHeader>();
+        dataSegment = header.DataSegment;
 
         var totalLength = header.TextSegment.Size + header.RoSegment.Size + header.DataSegment.Size + header.BssSize;
 

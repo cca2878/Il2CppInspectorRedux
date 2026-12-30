@@ -45,7 +45,7 @@ namespace Il2CppInspector
         protected override void WriteWord(ulong value) => Write(value);
     }
 
-    public abstract class ElfReader<TWord, TPHdr, TSym, TReader, TConvert> : FileFormatStream<TReader>, IElfReader
+    public abstract class ElfReader<TWord, TPHdr, TSym, TReader, TConvert> : FileFormatStream<TReader>, IElfReader, IMetadataUsageRegions
         where TWord : struct
         where TPHdr : Ielf_phdr<TWord>, new()
         where TSym : Ielf_sym<TWord>, new()
@@ -521,6 +521,40 @@ namespace Il2CppInspector
                 init_array = init_array.Concat(conv.UIntArray(new[] { GetDynamicEntry(Elf.DT_INIT).d_un })).ToArray();
 
             return init_array.Select(x => MapVATR(x)).ToArray();
+        }
+
+        // PT_LOAD is authoritative even for stripped binaries. For a memory
+        // image rebase() has already updated offsets, VAs and file sizes.
+        IEnumerable<MetadataUsageRegion> IMetadataUsageRegions.WritableRegions {
+            get {
+                // A writable LOAD can include loader records and memory that
+                // becomes read-only after relocation. Subtract by VA so aliases
+                // of the same file page retain their own permissions.
+                var reserved = PHT.Where(p => (Elf)p.p_type is Elf.PT_DYNAMIC or Elf.PT_PHDR
+                        or Elf.PT_GNU_EH_FRAME or Elf.PT_GNU_RELRO)
+                    .Select(p => (Start: conv.ULong(p.p_vaddr), Length: conv.ULong(p.p_filesz)))
+                    .Where(r => r.Length != 0 && r.Start <= ulong.MaxValue - r.Length)
+                    .OrderBy(r => r.Start).ToArray();
+
+                foreach (var p in PHT) {
+                    if (p.p_type != (uint)Elf.PT_LOAD || ((Elf)p.p_flags & Elf.PF_W) == 0)
+                        continue;
+                    ulong start = conv.ULong(p.p_vaddr), offset = conv.ULong(p.p_offset);
+                    ulong length = conv.ULong(p.p_filesz);
+                    if (start > ulong.MaxValue - length || offset > ulong.MaxValue - length)
+                        continue;
+                    ulong cursor = start, end = start + length;
+                    foreach (var r in reserved) {
+                        if (r.Start >= end || cursor >= end)
+                            break;
+                        if (r.Start > cursor)
+                            yield return new(offset + (cursor - start), cursor, r.Start - cursor);
+                        cursor = Math.Max(cursor, r.Start + r.Length);
+                    }
+                    if (cursor < end)
+                        yield return new(offset + (cursor - start), cursor, end - cursor);
+                }
+            }
         }
 
         public override IEnumerable<Section> GetSections() {
