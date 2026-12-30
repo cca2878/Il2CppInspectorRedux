@@ -409,39 +409,8 @@ namespace Il2CppInspector
             var pluginGetStringLiteralsResult = PluginHooks.GetStringLiterals(this);
             if (pluginGetStringLiteralsResult.IsDataModified)
                 StringLiterals = pluginGetStringLiteralsResult.StringLiterals.ToArray();
-
             else
-            {
-                var stringLiteralList = ReadMetadataArray<Il2CppStringLiteral>(Header.StringLiteralOffset,
-                    Header.StringLiteralSize, Header.StringLiterals);
-
-                var dataOffset = Version >= MetadataVersions.V380
-                    ? Header.StringLiteralData.Offset
-                    : Header.StringLiteralDataOffset;
-
-                if (Version >= MetadataVersions.V350)
-                {
-                    var literals = new string[stringLiteralList.Length - 1];
-                    for (var i = 0; i < literals.Length; i++)
-                    {
-                        var currentStringDataIndex = stringLiteralList[i].DataIndex;
-                        var nextStringDataIndex = stringLiteralList[i + 1].DataIndex;
-                        var stringLength = nextStringDataIndex - currentStringDataIndex;
-
-                        literals[i] = ReadFixedLengthString(dataOffset + currentStringDataIndex, stringLength);
-                    }
-
-                    StringLiterals = literals;
-                }
-                else
-                {
-                    StringLiterals = new string[stringLiteralList.Length];
-                    for (var i = 0; i < stringLiteralList.Length; i++)
-                        StringLiterals[i] = ReadFixedLengthString(dataOffset + stringLiteralList[i].DataIndex, 
-                            (int)stringLiteralList[i].Length);
-
-                }
-            }
+                StringLiterals = ReadStringLiterals();
 
             // These are stored in a special way, so we read them in advance.
             if (useCompressedAssemblyPublicKeys)
@@ -529,6 +498,35 @@ namespace Il2CppInspector
             // Post-processing hook
             IsModified |= PluginHooks.PostProcessMetadata(this).IsStreamModified;
             return;
+        }
+
+        private string[] ReadStringLiterals()
+        {
+            var entries = ReadMetadataArray<Il2CppStringLiteral>(Header.StringLiteralOffset,
+                Header.StringLiteralSize, Header.StringLiterals);
+            if (entries.IsEmpty)
+                return [];
+
+            int offset = Version >= MetadataVersions.V380 ? Header.StringLiteralData.Offset : Header.StringLiteralDataOffset;
+            int size = Version >= MetadataVersions.V380 ? Header.StringLiteralData.SectionSize : Header.StringLiteralDataSize;
+            if (offset < 0 || size < 0 || (long)offset + size > Length)
+                throw new InvalidDataException("String literal data lies outside the metadata stream.");
+
+            // Literals are byte ranges, unlike NUL-terminated metadata names.
+            // From v35 the final entry is an end offset, not another literal.
+            var data = GetBuffer().AsSpan(offset, size);
+            bool offsetsOnly = Version >= MetadataVersions.V350;
+            var literals = new string[entries.Length - (offsetsOnly ? 1 : 0)];
+            for (int i = 0; i < literals.Length; i++)
+            {
+                int start = entries[i].DataIndex;
+                long end = offsetsOnly ? entries[i + 1].DataIndex : (long)start + entries[i].Length;
+                if (start < 0 || end < start || end > data.Length)
+                    throw new InvalidDataException($"Invalid byte range for string literal {i}.");
+
+                literals[i] = Encoding.GetString(data[start..(int)end]);
+            }
+            return literals;
         }
 
         public ImmutableArray<T> ReadMetadataPrimitiveArray<T>(int oldOffset, int oldSize, Il2CppSectionMetadata newMetadata)
