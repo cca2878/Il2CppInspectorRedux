@@ -376,25 +376,26 @@ namespace Il2CppInspector
             return (start, FunctionAddresses[start]);
         }
 
-        // Get a concrete generic method pointer if available
-        public (ulong Start, ulong End)? GetGenericMethodPointer(Il2CppMethodSpec spec) {
-            if (Version < MetadataVersions.V1080)
-            {
-                if (GenericMethodPointers.TryGetValue(spec, out var start))
-                {
-                    return (start, FunctionAddresses[start]);
-                }
-            }
-            else
-            {
-                if (Metadata.GenericMethodTable.TryGetValue(spec, out var functions))
-                {
-                    var addr = Binary.AllGenericMethodPointers[functions.MethodIndex];
-                    return (addr, FunctionAddresses[addr]);
-                }
-            }
+        // An entry can exist without compiled code. Preserve its identity for
+        // references and naming without treating the start of the image as code.
+        internal bool HasGenericRegistration(Il2CppMethodSpec spec) =>
+            Version < MetadataVersions.V1080 ? GenericMethodPointers.ContainsKey(spec)
+                : Metadata.GenericMethodTable.ContainsKey(spec);
 
-            return null;
+        public (ulong Start, ulong End)? GetGenericMethodPointer(Il2CppMethodSpec spec) {
+            ulong start;
+            if (Version < MetadataVersions.V1080) {
+                if (!GenericMethodPointers.TryGetValue(spec, out start))
+                    return null;
+            } else {
+                if (!Metadata.GenericMethodTable.TryGetValue(spec, out var functions)
+                    || (uint)(int)functions.MethodIndex >= Binary.AllGenericMethodPointers.Length)
+                    return null;
+                start = Binary.AllGenericMethodPointers[functions.MethodIndex];
+            }
+            if (start == 0)
+                return null;
+            return (start, FunctionAddresses[start]);
         }
 
         public int GetGenericInvokerIndex(Il2CppMethodSpec spec)
@@ -424,11 +425,16 @@ namespace Il2CppInspector
             if (Version < MetadataVersions.V1080)
             {
                 // Version >= 24.2
-                return Binary.MethodInvokerIndices[module][(int)methodInModule - 1];
+                if (!Binary.MethodInvokerIndices.TryGetValue(module, out var indices) || indices.IsDefault
+                    || methodInModule == 0 || methodInModule > indices.Length)
+                    return -1;
+                return indices[(int)methodInModule - 1];
             }
 
             // v108+
-            return Metadata.InvokerIndices[image.InvokerIndicesStart + (int)methodInModule - 1];
+            long slot = (long)image.InvokerIndicesStart + methodInModule - 1;
+            return image.InvokerIndicesStart < 0 || methodInModule == 0 || slot >= Metadata.InvokerIndices.Length
+                ? -1 : Metadata.InvokerIndices[(int)slot];
         }
 
         public MetadataUsage[] GetVTable(Il2CppTypeDefinition definition) {

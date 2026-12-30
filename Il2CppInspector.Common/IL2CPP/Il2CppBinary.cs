@@ -384,12 +384,12 @@ namespace Il2CppInspector
                         }
                         catch (InvalidOperationException)
                         {
-                            MethodInvokerIndices.Add(module, [.. new int[(int)module.MethodPointerCount]]);
+                            MethodInvokerIndices.Add(module, []);
                         }
                     }
                     else
                     {
-                        MethodInvokerIndices.Add(module, [.. new int[(int)module.MethodPointerCount]]);
+                        MethodInvokerIndices.Add(module, []);
                     }
                 }
             }
@@ -511,8 +511,14 @@ namespace Il2CppInspector
                 ? Image.ReadMappedVersionedObjectArray<Il2CppGenericMethodFunctionsDefinitions>(MetadataRegistration.GenericMethodTable, (int) MetadataRegistration.GenericMethodTableCount)
                 : [];
             foreach (var tableEntry in genericMethodTable) {
-                GenericMethodPointers.Add(MethodSpecs[tableEntry.GenericMethodIndex], AllGenericMethodPointers[tableEntry.Indices.MethodIndex]);
-                GenericMethodInvokerIndices.Add(MethodSpecs[tableEntry.GenericMethodIndex], tableEntry.Indices.InvokerIndex);
+                int specIndex = tableEntry.GenericMethodIndex;
+                int methodIndex = tableEntry.Indices.MethodIndex;
+                if ((uint)specIndex >= MethodSpecs.Length)
+                    throw new InvalidDataException("Generic method registration references a missing method specification");
+                var spec = MethodSpecs[specIndex];
+                GenericMethodPointers.Add(spec, (uint)methodIndex < AllGenericMethodPointers.Length
+                    ? AllGenericMethodPointers[methodIndex] : 0);
+                GenericMethodInvokerIndices.Add(spec, tableEntry.Indices.InvokerIndex);
             }
 
             TypeDefinitionSizes = ReadTypeSizes(

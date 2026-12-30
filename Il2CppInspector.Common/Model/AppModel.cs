@@ -200,7 +200,9 @@ namespace Il2CppInspector.Model
             // Add generic methods definitions and types used by them to C++ type model
             Group = "types_from_generic_methods";
 
-            foreach (var method in TypeModel.GenericMethods.Values.Where(m => m.VirtualAddress.HasValue)) {
+            foreach (var (spec, method) in TypeModel.GenericMethods) {
+                if (!method.VirtualAddress.HasValue && !Package.HasGenericRegistration(spec))
+                    continue;
                 declarationGenerator.IncludeMethod(method);
                 AddTypes(declarationGenerator.GenerateRemainingTypeDeclarations());
 

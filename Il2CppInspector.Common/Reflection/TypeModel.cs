@@ -171,7 +171,7 @@ namespace Il2CppInspector.Reflection
                     method.DeclaringType.Assembly.ImageDefinition, method.Definition, method.Index,
                     method.DeclaringType.Definition, method.DeclaringType.Index);
 
-                if (index != -1)
+                if ((uint)index < MethodInvokers.Length && package.MethodInvokePointers[index] != 0)
                 {
                     MethodInvokers[index] ??= new MethodInvoker(method, index);
                     method.Invoker = MethodInvokers[index];
@@ -182,7 +182,7 @@ namespace Il2CppInspector.Reflection
             foreach (var spec in GenericMethods.Keys)
             {
                 var index = package.GetGenericInvokerIndex(spec);
-                if (index != -1)
+                if ((uint)index < MethodInvokers.Length && package.MethodInvokePointers[index] != 0)
                 {
                     MethodInvokers[index] ??= new MethodInvoker(GenericMethods[spec], index);
                     GenericMethods[spec].Invoker = MethodInvokers[index];

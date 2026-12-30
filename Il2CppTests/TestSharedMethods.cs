@@ -20,7 +20,7 @@ public partial class TestFieldOffsets
 {
     // Artificial names. Only the paired IL type records and their use as
     // actual arguments of registered MethodSpecs identify the shared bodies.
-    private static TypeModel SharedFixture(bool validPair = true, bool byRef = false) {
+    private static TypeModel SharedFixture(bool validPair = true, bool byRef = false, bool nullSlot = false) {
         var package = Load(null, [], (md, bin) => {
             string[] names = ["System", "Object", "ValueType", "Bits", "Other", "Owner",
                 "T", "Transfer", "result", "Int32", "Void"];
@@ -55,8 +55,8 @@ public partial class TestFieldOffsets
                 ulong key = 256 + (ulong)i;
                 map[key] = i;
                 var spec = new Il2CppMethodSpec { ClassIndexIndex = -1, MethodIndexIndex = inst.Count };
-                bin.GenericMethodPointers[spec] = (ulong)(32 + inst.Count * 16);
-                bin.GenericMethodInvokerIndices[spec] = inst.Count;
+                bin.GenericMethodPointers[spec] = nullSlot && i == 5 ? 0 : (ulong)(32 + inst.Count * 16);
+                bin.GenericMethodInvokerIndices[spec] = nullSlot && i == 5 ? -1 : inst.Count;
                 specs.Add(spec);
                 inst.Add(new Il2CppGenericInst { TypeArgc = 1, TypeArgv = (ulong)stream.Position });
                 stream.Write(BitConverter.GetBytes(key));
@@ -129,5 +129,25 @@ public partial class TestFieldOffsets
                 Assert.That(signature.Arguments.Select(p => p.Name), Is.Unique);
             } else Assert.That(signature.ReturnType.Name, Is.Not.EqualTo("void"));
         }
+    }
+
+    [Test]
+    public void RegisteredNullSlotHasIdentityButNoBody() {
+        var model = SharedFixture(nullSlot: true);
+        var (spec, method) = model.GenericMethods.Last();
+        Assert.That(model.Package.GetGenericMethodPointer(spec), Is.Null);
+        Assert.That(method.VirtualAddress, Is.Null);
+        Assert.That(method.GetMethodBody(), Is.Null);
+        var app = new AppModel(model, false).Build(new UnityVersion("6000.0.58f2"));
+        Assert.That(app.Methods[method].HasCompiledCode, Is.False);
+    }
+
+    [Test]
+    public void MissingModuleInvokerTableDoesNotBindFirstSlot() {
+        var model = SharedFixture();
+        model.Package.Binary.MethodInvokerIndices[default] = [];
+        var definition = model.MethodsByDefinitionIndex.Single();
+        Assert.That(model.Package.GetInvokerIndex(default, default, definition.Definition, 0,
+            definition.DeclaringType.Definition, definition.DeclaringType.Index), Is.EqualTo(-1));
     }
 }
