@@ -269,6 +269,33 @@ namespace Il2CppInspector
             }
         }
 
+        // Registration arrays contain virtual addresses. A null pointer must
+        // not turn into ELF header bytes just because VA zero is mapped.
+        internal bool TryMapLayoutData(ulong address, long length, out uint position) {
+            position = 0;
+            if (Image.Bits == 32)
+                address &= uint.MaxValue;
+            return address != 0 && length > 0 && length <= Image.Length
+                && address <= ulong.MaxValue - (ulong)(length - 1)
+                && Image.TryMapVATR(address, out position)
+                && position <= Image.Length - length
+                && Image.TryMapVATR(address + (ulong)(length - 1), out var last)
+                && last == (long)position + length - 1;
+        }
+
+        private ImmutableArray<Il2CppTypeDefinitionSizes> ReadTypeSizes(ulong address, int count) {
+            if (!TryMapLayoutData(address, (long)count * (Image.Bits / 8), out _))
+                return [];
+            var pointers = Image.ReadMappedUWordArray(address, count);
+            var sizes = ImmutableArray.CreateBuilder<Il2CppTypeDefinitionSizes>(count);
+            var length = Il2CppTypeDefinitionSizes.StructSize(Image.Version);
+            foreach (var pointer in pointers)
+                sizes.Add(TryMapLayoutData(pointer, length, out var position)
+                    ? Image.ReadVersionedObject<Il2CppTypeDefinitionSizes>(position)
+                    : Il2CppTypeDefinitionSizes.Unknown);
+            return sizes.MoveToImmutable();
+        }
+
         // Load all of the discovered metadata in the binary
         private void PrepareMetadata(ulong codeRegistration, ulong metadataRegistration) {
             // Store locations
@@ -373,7 +400,10 @@ namespace Il2CppInspector
             bool fieldOffsetsArePointers = (Image.Version >= MetadataVersions.V220);
 
             // Some variants of 21 also use an array of pointers
-            if (Image.Version == MetadataVersions.V210 && MetadataRegistration.FieldOffsetsCount >= 6) {
+            int offsetCount = MetadataRegistration.FieldOffsetsCount;
+            ulong offsetTable = MetadataRegistration.FieldOffsets;
+            if (Image.Version == MetadataVersions.V210 && offsetCount >= 6
+                && TryMapLayoutData(offsetTable, 6 * pointerSize, out _)) {
                 var fieldTest = Image.ReadMappedWordArray(MetadataRegistration.FieldOffsets, 6);
 
                 // We detect this by relying on the fact Module, Object, ValueType, Attribute, _Attribute and Int32
@@ -381,12 +411,12 @@ namespace Il2CppInspector
                 fieldOffsetsArePointers = (fieldTest[0] == 0 && fieldTest[1] == 0 && fieldTest[2] == 0 && fieldTest[3] == 0 && fieldTest[4] == 0 && fieldTest[5] > 0);
             }
 
-            // All older versions use values directly in the array
             if (!fieldOffsetsArePointers)
-                FieldOffsets = MetadataRegistration.FieldOffsetsCount == 0 ? []
-                    : Image.ReadMappedPrimitiveArray<uint>(MetadataRegistration.FieldOffsets, (int)MetadataRegistration.FieldOffsetsCount);
+                FieldOffsets = TryMapLayoutData(offsetTable, (long)offsetCount * sizeof(uint), out _)
+                    ? Image.ReadMappedPrimitiveArray<uint>(offsetTable, offsetCount) : [];
             else
-                FieldOffsetPointers = Image.ReadMappedWordArray(MetadataRegistration.FieldOffsets, (int)MetadataRegistration.FieldOffsetsCount);
+                FieldOffsetPointers = TryMapLayoutData(offsetTable, (long)offsetCount * pointerSize, out _)
+                    ? Image.ReadMappedWordArray(offsetTable, offsetCount) : [];
 
             // Type references (pointer array)
             var typeRefPointers = Image.ReadMappedUWordArray(MetadataRegistration.Types, (int) MetadataRegistration.TypesCount);
@@ -485,7 +515,7 @@ namespace Il2CppInspector
                 GenericMethodInvokerIndices.Add(MethodSpecs[tableEntry.GenericMethodIndex], tableEntry.Indices.InvokerIndex);
             }
 
-            TypeDefinitionSizes = Image.ReadMappedVersionedObjectPointerArray<Il2CppTypeDefinitionSizes>(
+            TypeDefinitionSizes = ReadTypeSizes(
                 MetadataRegistration.TypeDefinitionsSizes, (int) MetadataRegistration.TypeDefinitionsSizesCount);
 
             // Plugin hook to pre-process binary

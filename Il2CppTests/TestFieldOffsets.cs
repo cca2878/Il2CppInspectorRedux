@@ -365,4 +365,16 @@ public class TestFieldOffsets
             File.Delete(path);
         }
     }
+
+    [Test]
+    public void ShortSizeTableDoesNotMoveLaterFieldDefinitions() {
+        var package = Load([4, 12], configure: (_, binary) =>
+            binary.Set("TypeDefinitionSizes", ImmutableArray.Create(new Il2CppTypeDefinitionSizes { NativeSize = 7 })));
+        var model = new TypeModel(package);
+        Assert.That(model.TypesByDefinitionIndex[0].Sizes.NativeSize, Is.EqualTo(7));
+        var second = model.TypesByDefinitionIndex[1];
+        Assert.That(second.Sizes.NativeSize, Is.EqualTo(-1));
+        Assert.That(second.DeclaredFields[0].Index, Is.EqualTo(2));
+        Assert.That(second.DeclaredFields[0].Offset, Is.EqualTo(16));
+    }
 }

@@ -96,10 +96,7 @@ namespace Il2CppInspector
 
                 var address = (ulong)pointers[i];
                 int bytes = count * sizeof(uint);
-                if (!BinaryImage.TryMapVATR(address, out var position)
-                    || position > BinaryImage.Length - bytes
-                    || !BinaryImage.TryMapVATR(address + (uint)bytes - 1, out var end)
-                    || end != (long)position + bytes - 1)
+                if (!Binary.TryMapLayoutData(address, bytes, out var position))
                     continue;
 
                 var offsets = BinaryImage.ReadArray<uint>(position, count);
