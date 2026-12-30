@@ -18,4 +18,16 @@ public class TestEnumLayout
         Assert.That(value.ToString("c"), Does.Not.Contain(" : "));
         Assert.That(value.ToString(""), Does.Contain($"enum class Kind_2 : {underlying}"));
     }
+
+    [Test]
+    public void FlattenKeepsOverlappingStructAndEnumFields() {
+        var types = new CppTypeCollection(64);
+        var view = types.Struct();
+        view.AddField("number", types["uint32_t"]);
+        var variants = types.Union();
+        variants.AddField("kind", types.Enum(types["uint8_t"], "State"));
+        variants.AddField("view", view);
+        Assert.That(variants.Flattened[0], Has.Count.EqualTo(2));
+        Assert.That(variants.Flattened["kind"].SizeBytes, Is.EqualTo(1));
+    }
 }

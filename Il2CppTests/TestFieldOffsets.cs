@@ -2,6 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.IO;
+using System.Linq;
+using Il2CppInspector.Cpp.UnityHeaders;
+using Il2CppInspector.Model;
+using Il2CppInspector.Outputs;
 using Il2CppInspector.Next;
 using Il2CppInspector.Next.BinaryMetadata;
 using Il2CppInspector.Next.Metadata;
@@ -37,7 +43,7 @@ public class TestFieldOffsets
         return (T)record;
     }
 
-    private static Il2CppInspector Load(long[] pointers, uint[] flat = null) {
+    private static Il2CppInspector Load(long[] pointers, uint[] flat = null, Action<Metadata, Binary> configure = null) {
         var image = new Image { Bits = 64, Version = MetadataVersions.V310 };
         foreach (uint value in new uint[] { 0, 0x80000008, 0, 16, 0xffffffff })
             image.Write(BitConverter.GetBytes(value));
@@ -70,6 +76,7 @@ public class TestFieldOffsets
         metadata.StringLiterals = [];
         metadata.Types = [Type(2, 0), Type(3, 2)];
         metadata.Fields = [Field(2, 0), Field(3, 0), Field(2, 1), Field(3, 1)];
+        configure?.Invoke(metadata, binary);
         var package = new Il2CppInspector(binary, metadata);
         package.MetadataUsages.Clear();
         return package;
@@ -117,5 +124,66 @@ public class TestFieldOffsets
         Assert.That(types[0].DeclaredFields[1].OffsetStatus, Is.EqualTo(FieldOffsetStatus.Conflict));
         Assert.That(types[1].DeclaredFields[0].IsThreadStatic, Is.False);
         Assert.That(types[1].DeclaredFields[0].OffsetStatus, Is.EqualTo(FieldOffsetStatus.Conflict));
+    }
+
+    private static TypeModel ExplicitModel(uint secondOffset) {
+        var package = Load(null, [20, secondOffset], (metadata, binary) => {
+            metadata.Strings[4] = "System";
+            metadata.Strings[5] = "Object";
+            metadata.Strings[6] = "UInt32";
+            metadata.Strings[7] = "Sample";
+            metadata.Images = [Record<Il2CppImageDefinition>(("NameIndex", 1), ("TypeCount", 3u))];
+            metadata.Types = [Type(5, 0, 0), Type(6, 1, 0), Type(7, 1 | (3u << 12), 2)];
+            metadata.Fields = [metadata.Fields[2], metadata.Fields[3]];
+            binary.Set("TypeReferences", ImmutableArray.Create(
+                new Il2CppType { Type = Il2CppTypeEnum.IL2CPP_TYPE_CLASS },
+                new Il2CppType { Type = Il2CppTypeEnum.IL2CPP_TYPE_VALUETYPE, Data = new() { Value = 1 } }));
+            binary.Set("TypeDefinitionSizes", ImmutableArray.Create(
+                new Il2CppTypeDefinitionSizes { InstanceSize = 16, NativeSize = -1 },
+                new Il2CppTypeDefinitionSizes { InstanceSize = 20, NativeSize = 4 },
+                new Il2CppTypeDefinitionSizes { InstanceSize = 28, NativeSize = 12 }));
+        });
+        return new TypeModel(package);
+
+        static Il2CppTypeDefinition Type(int name, uint bits, ushort count) => Record<Il2CppTypeDefinition>(
+            ("NameIndex", name), ("NamespaceIndex", 4), ("FieldCount", count),
+            ("ParentIndex", -1), ("DeclaringTypeIndex", -1), ("GenericContainerIndex", -1),
+            ("Flags", count == 0 ? TypeAttributes.AutoLayout : TypeAttributes.ExplicitLayout),
+            ("Bitfield", MemoryMarshal.Read<Il2CppTypeDefinitionBitfield>(BitConverter.GetBytes(bits))));
+    }
+
+    [TestCase(20u, true)]
+    [TestCase(21u, false)]
+    [TestCase(32u, false)]
+    [TestCase(uint.MaxValue, false)]
+    public void OnlyCompleteAlignedRegionsUseExplicitViews(uint second, bool accepted) {
+        var model = ExplicitModel(second);
+        var app = new AppModel(model, false).Build(new UnityVersion("6000.0.58f2"));
+        var value = app.Types[model.TypesByDefinitionIndex[2]].CppValueType;
+        Assert.That(value.LayoutDiagnostic == null, Is.EqualTo(accepted));
+        Assert.That(value.ToString("").Contains("union {"), Is.EqualTo(accepted));
+        Assert.That(value["Second"].SourceField.Index, Is.EqualTo(1));
+        Assert.That(value["First"].OffsetBytes, Is.EqualTo(accepted ? 4 : 0));
+        Assert.That(value.SizeBytes, Is.EqualTo(accepted ? 12 : 8));
+        if (accepted) {
+            Assert.That(value[4], Has.Count.EqualTo(2));
+            Assert.That(value.AsArray(3).SizeBytes, Is.EqualTo(36));
+            Assert.That(value.AlignmentBytes, Is.EqualTo(4));
+        }
+    }
+
+    [Test]
+    public void ExplicitOffsetsAreStandardMetadataEvenWithoutAnnotations() {
+        var output = Directory.CreateTempSubdirectory();
+        try {
+            new AssemblyShims(ExplicitModel(20)) { SuppressMetadata = true }.Write(output.FullName);
+            using var module = dnlib.DotNet.ModuleDefMD.Load(Path.Combine(output.FullName, "Example.dll"));
+            var type = module.Types.Single(t => t.Name == "Sample");
+            Assert.That(type.ClassLayout.PackingSize, Is.EqualTo(4));
+            Assert.That(type.ClassLayout.ClassSize, Is.EqualTo(12));
+            Assert.That(type.Fields.Select(f => f.FieldOffset), Is.EqualTo(new uint[] { 4, 4 }));
+        } finally {
+            output.Delete(true);
+        }
     }
 }

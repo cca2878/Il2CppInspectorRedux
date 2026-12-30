@@ -251,14 +251,16 @@ namespace Il2CppInspector.Cpp
                     while (type is CppAlias aliasType)
                         type = aliasType.ElementType;
 
-                    if (type is CppComplexType ct) {
+                    if (type is CppComplexType ct && type is not CppEnumType) {
                         var baseOffset = field.Offset;
-                        var fields = ct.Flattened.Fields.Select(kl => new {
-                            Key = kl.Key + baseOffset,
-                            Value = kl.Value.Select(f => new CppField(f.Name, f.Type, f.BitfieldSize) { Offset = f.Offset + baseOffset }).ToList()
-                        }).ToDictionary(kv => kv.Key, kv => kv.Value);
-
-                        flattened = new SortedDictionary<int, List<CppField>>(flattened.Union(fields).ToDictionary(kv => kv.Key, kv => kv.Value));
+                        foreach (var child in ct.Flattened) {
+                            var offset = baseOffset + child.Offset;
+                            if (!flattened.TryGetValue(offset, out var group))
+                                flattened[offset] = group = [];
+                            group.Add(new CppField(child.Name, child.Type, child.BitfieldSize, child.IsConst) {
+                                Offset = offset, SourceField = child.SourceField
+                            });
+                        }
                     } else {
                         if (flattened.ContainsKey(field.Offset))
                             flattened[field.Offset].Add(field);
@@ -289,6 +291,8 @@ namespace Il2CppInspector.Cpp
 
         // The compound type
         public ComplexValueType ComplexValueType;
+        public string LayoutDiagnostic { get; internal set; }
+        internal IReadOnlyList<CppField> DeclarationFields { get; set; }
 
         // Dictionary of byte offset in the type to each field
         // Unions and bitfields can have more than one field at the same offset
@@ -384,7 +388,7 @@ namespace Il2CppInspector.Cpp
             sb.Append(Name + (Name.Length > 0 ? " " : ""));
 
             sb.Append('{');
-            foreach (var field in Fields.Values.SelectMany(f => f)) {
+            foreach (var field in DeclarationFields ?? this.AsEnumerable()) {
                 var fieldString = field.ToString(format);
                 var suffix = ";";
                 // C-compatible enum field

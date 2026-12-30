@@ -127,7 +127,7 @@ public class CppDeclarationGenerator
         foreach (var field in ti.DeclaredFields) {
             if (field.IsLiteral || field.IsStatic)
                 continue;
-            type.AddField(namer.GetName(field), AsCType(field.FieldType));
+            type.AddField(new CppField(namer.GetName(field), AsCType(field.FieldType)) { SourceField = field });
         }
     }
 
@@ -152,7 +152,10 @@ public class CppDeclarationGenerator
         } else {
             // This structure is passed by value, so it doesn't include Il2CppObject fields.
             valueType = types.Struct(name);
-            GenerateFieldList(valueType, CreateNamespace(), ti);
+            var ns = CreateNamespace();
+            GenerateFieldList(valueType, ns, ti);
+            if (ti.Attributes.HasFlag(System.Reflection.TypeAttributes.ExplicitLayout))
+                valueType.LayoutDiagnostic = CppExplicitLayout.Apply(valueType, ti, types, ns);
 
             // Also generate the boxed form of the structure which includes the Il2CppObject header.
             boxedType = GenerateObjectStruct(name + "__Boxed", ti);
@@ -447,7 +450,7 @@ public class CppDeclarationGenerator
         foreach (var field in ti.DeclaredFields) {
             if (field.IsLiteral || !field.IsStatic || field.IsThreadStatic)
                 continue;
-            statics.AddField(namer.GetName(field), AsCType(field.FieldType));
+            statics.AddField(new CppField(namer.GetName(field), AsCType(field.FieldType)) { SourceField = field });
         }
 
         // L-TODO: Maybe add structs for StaticThreadLocalFields? not sure how useful it would be because they are resolved at runtime
