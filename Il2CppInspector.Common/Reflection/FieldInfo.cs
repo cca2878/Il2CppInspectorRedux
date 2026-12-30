@@ -11,10 +11,13 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using Il2CppInspector.IL2CPP;
+using Il2CppInspector.Next;
 using Il2CppInspector.Next.Metadata;
 
 namespace Il2CppInspector.Reflection {
-    public class FieldInfo : MemberInfo // L-TODO: Add support for [ThreadLocal] fields
+    public enum FieldOffsetStatus { Unknown, Known, Conflict }
+
+    public class FieldInfo : MemberInfo
     {
         // IL2CPP-specific data
         public Il2CppFieldDefinition Definition { get; }
@@ -22,12 +25,10 @@ namespace Il2CppInspector.Reflection {
         // Root definition: the field with Definition != null
         protected readonly FieldInfo rootDefinition;
 
-        // Offsets for reference types start at 0x8 or 0x10 due to Il2CppObject "header" containing 2 pointers
-        // Value types don't have this header but the offsets are still stored as starting at 0x8 or 0x10, so we have to subtract this
-        // Open generic types have offsets that aren't known until runtime
-        private readonly long rawOffset;
-        public long Offset => DeclaringType.ContainsGenericParameters? 0 :
-            rawOffset - (DeclaringType.IsValueType && !IsStatic? (Assembly.Model.Package.BinaryImage.Bits / 8) * 2 : 0);
+        // Definition evidence is retained even when it cannot locate an instantiated field.
+        public uint? RawOffset { get; }
+        public FieldOffsetStatus OffsetStatus { get; }
+        public long Offset { get; } = Il2CppInspector.MissingFieldOffset;
 
         public bool HasFieldRVA => (Attributes & FieldAttributes.HasFieldRVA) != 0;
         public ulong DefaultValueMetadataAddress { get; }
@@ -104,13 +105,6 @@ namespace Il2CppInspector.Reflection {
             Index = fieldIndex;
             Name = pkg.Strings[Definition.NameIndex];
 
-            rawOffset = pkg.FieldOffsets[fieldIndex];
-            if (0 > rawOffset)
-            {
-                IsThreadStatic = true;
-                rawOffset &= ~0x80000000;
-            }
-
             rootDefinition = this;
 
             fieldTypeReference = TypeRef.FromReferenceIndex(Assembly.Model, Definition.TypeIndex);
@@ -118,6 +112,29 @@ namespace Il2CppInspector.Reflection {
 
             // Copy attributes
             Attributes = (FieldAttributes) fieldType.Attrs;
+
+            var raw = pkg.FieldOffsets[fieldIndex];
+            if (raw == Il2CppInspector.ConflictingFieldOffset)
+                OffsetStatus = FieldOffsetStatus.Conflict;
+            if (raw is >= 0 and <= uint.MaxValue) {
+                RawOffset = (uint)raw;
+                // MetadataCache::GetFieldOffsetFromIndexLocked uses bit 31 on
+                // signed static offsets. Do not reinterpret older sentinel tables.
+                IsThreadStatic = IsStatic && !IsLiteral && raw is >= 0x80000000 and < uint.MaxValue
+                    && pkg.Version >= MetadataVersions.V241 && pkg.Version <= MetadataVersions.V310;
+                if (!IsLiteral && !declaringType.IsGenericType && raw != uint.MaxValue) {
+                    var offset = IsThreadStatic ? raw & int.MaxValue : raw;
+                    if (!IsStatic && declaringType.IsValueType)
+                        offset -= 2 * (pkg.BinaryImage.Bits / 8);
+                    if (offset < 0 || (!IsThreadStatic && raw > int.MaxValue)
+                        || (IsThreadStatic && offset >= declaringType.Sizes.ThreadStaticFieldsSize))
+                        OffsetStatus = FieldOffsetStatus.Conflict;
+                    else {
+                        OffsetStatus = FieldOffsetStatus.Known;
+                        Offset = offset;
+                    }
+                }
+            }
 
             // Default initialization value if present
             if (pkg.FieldDefaultValue.TryGetValue(fieldIndex, out (ulong address, object variant) value)) {
@@ -131,6 +148,12 @@ namespace Il2CppInspector.Reflection {
                 throw new ArgumentException("Argument must be a bare field definition");
 
             rootDefinition = fieldDef;
+            Index = fieldDef.Index;
+            MetadataToken = fieldDef.MetadataToken;
+            RawOffset = fieldDef.RawOffset;
+            IsThreadStatic = fieldDef.IsThreadStatic;
+            // A definition does not specify the layout of a constructed generic.
+
 
             Name = fieldDef.Name;
             Attributes = fieldDef.Attributes;

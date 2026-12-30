@@ -419,7 +419,7 @@ namespace Il2CppInspector.Outputs
                     sb.Append(";");
                     // Don't output field indices for const fields (they don't have any storage)
                     // or open generic types (they aren't known until runtime)
-                    if (!field.IsLiteral && !SuppressMetadata && !type.ContainsGenericParameters)
+                    if (!SuppressMetadata && field.OffsetStatus == FieldOffsetStatus.Known)
                         sb.Append($" // 0x{(uint) field.Offset:X2}");
                     // Output metadata file offset for const fields
                     if (field.IsLiteral && !SuppressMetadata)

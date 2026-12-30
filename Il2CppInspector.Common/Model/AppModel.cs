@@ -270,7 +270,7 @@ namespace Il2CppInspector.Model
                         case Il2CppMetadataUsageType.FieldInfo or Il2CppMetadataUsageType.FieldRva:
                             var fieldRef = TypeModel.Package.FieldRefs[usage.SourceIndex];
                             var fieldType = TypeModel.GetMetadataUsageType(usage);
-                            var field = fieldType.DeclaredFields.First(f => f.Index == fieldType.Definition.FieldIndex + fieldRef.FieldIndex);
+                            var field = fieldType.DeclaredFields[fieldRef.FieldIndex];
 
                             var value = field.HasFieldRVA
                                 ? Convert.ToHexString(Package.Metadata.ReadBytes(

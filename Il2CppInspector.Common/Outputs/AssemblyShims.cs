@@ -347,10 +347,12 @@ namespace Il2CppInspector.Outputs
             }
 
             // Field offset
-            if (!field.IsStatic)
-                mField.AddAttribute(module, fieldOffsetAttribute, ("Offset", $"0x{field.Offset:X2}"));
-            else if (!field.IsLiteral)
-                mField.AddAttribute(module, staticFieldOffsetAttribute, ("ThreadStatic", field.IsThreadStatic), ("Offset", $"0x{field.Offset:X2}"));
+            if (field.OffsetStatus == FieldOffsetStatus.Known) {
+                if (!field.IsStatic)
+                    mField.AddAttribute(module, fieldOffsetAttribute, ("Offset", $"0x{field.Offset:X2}"));
+                else
+                    mField.AddAttribute(module, staticFieldOffsetAttribute, ("ThreadStatic", field.IsThreadStatic), ("Offset", $"0x{field.Offset:X2}"));
+            }
 
             // Add token attribute
             mField.AddAttribute(module, tokenAttribute, ("Token", $"0x{field.MetadataToken:X8}"));
