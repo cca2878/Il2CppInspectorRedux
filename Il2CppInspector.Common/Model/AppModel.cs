@@ -272,11 +272,7 @@ namespace Il2CppInspector.Model
                             var fieldType = TypeModel.GetMetadataUsageType(usage);
                             var field = fieldType.DeclaredFields[fieldRef.FieldIndex];
 
-                            var value = field.HasFieldRVA
-                                ? Convert.ToHexString(Package.Metadata.ReadBytes(
-                                    (long) field.DefaultValueMetadataAddress, field.FieldType.Sizes.NativeSize))
-                                : "";
-
+                            var value = field.ReadInitializer() is { } bytes ? Convert.ToHexString(bytes) : "";
 
                             if (usage.Type == Il2CppMetadataUsageType.FieldInfo)
                                 Fields[usage.VirtualAddress] = (field, value);

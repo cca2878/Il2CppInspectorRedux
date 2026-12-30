@@ -128,17 +128,14 @@ namespace Il2CppInspector
         public IFileFormatStream BinaryImage => Binary.Image;
 
         private (ulong MetadataAddress, object Value)? getDefaultValue(int typeIndex, int dataIndex) {
-            // No default
-            if (dataIndex == -1)
+            // A missing default has no address, including in the preview exporters.
+            if (dataIndex < 0 || dataIndex >= Metadata.FieldAndParameterDefaultValueDataSize)
                 return (0ul, null);
 
-            // Get pointer in binary to default value
-            var pValue = Metadata.FieldAndParameterDefaultValueDataOffset + dataIndex;
+            long pValue = (long)Metadata.FieldAndParameterDefaultValueDataOffset + dataIndex;
+            if (pValue <= 0 || pValue >= Metadata.Length)
+                return (0ul, null);
             var typeRef = TypeReferences[typeIndex];
-
-            // Default value is null
-            if (pValue == 0)
-                return (0ul, null);
 
             Metadata.Position = pValue;
             var value = BlobReader.GetConstantValueFromBlob(this, typeRef.Type, Metadata);

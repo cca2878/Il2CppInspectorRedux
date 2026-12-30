@@ -33,6 +33,22 @@ namespace Il2CppInspector.Reflection {
         public bool HasFieldRVA => (Attributes & FieldAttributes.HasFieldRVA) != 0;
         public ulong DefaultValueMetadataAddress { get; }
 
+        // No length or no address means that a preview is unavailable.
+        // Readers must not spill from the default data into another section.
+        public byte[] ReadInitializer() {
+            if (!HasFieldRVA || DefaultValueMetadataAddress == 0)
+                return null;
+            var metadata = Assembly.Model.Package.Metadata;
+            int length = FieldType.Sizes.NativeSize;
+            long start = metadata.FieldAndParameterDefaultValueDataOffset;
+            long end = Math.Min(metadata.Length, start + metadata.FieldAndParameterDefaultValueDataSize);
+            long offset = (long)DefaultValueMetadataAddress;
+            if (start < 0 || length <= 0 || offset < start || offset > end - length)
+                return null;
+            var bytes = metadata.ReadBytes(offset, length);
+            return bytes.Length == length ? bytes : null;
+        }
+
         public bool IsThreadStatic { get; }
 
         // Use the attribute on the owner, not a compiler-specific wrapper name.

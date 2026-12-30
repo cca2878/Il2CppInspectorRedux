@@ -62,6 +62,10 @@ namespace Il2CppInspector
             ? Header.FieldAndParameterDefaultValueData.Offset
             : Header.FieldAndParameterDefaultValueDataOffset;
 
+        public int FieldAndParameterDefaultValueDataSize => Version >= MetadataVersions.V380
+            ? Header.FieldAndParameterDefaultValueData.SectionSize
+            : Header.FieldAndParameterDefaultValueDataSize;
+
         public int AttributeDataOffset => Version >= MetadataVersions.V380
             ? Header.AttributeData.Offset
             : Header.AttributeDataOffset;

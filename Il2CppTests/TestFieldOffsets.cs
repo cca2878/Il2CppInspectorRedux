@@ -321,4 +321,35 @@ public class TestFieldOffsets
         Assert.That(record.SizeBytes, Is.EqualTo(expected));
         Assert.That(record["monitor"].OffsetBytes, Is.EqualTo(8));
     }
+
+    [TestCase(4, 8, "01020304")]
+    [TestCase(-1, 8, "")]
+    [TestCase(5, 8, "")]
+    [TestCase(4, 0, "")]
+    public void InitializerMustStayWithinDefaultData(int size, int address, string expected) {
+        var package = Load(null, [0, 4], (metadata, binary) => {
+            metadata.Strings[4] = "System";
+            metadata.Strings[5] = "Object";
+            metadata.Types = [Record<Il2CppTypeDefinition>(("NameIndex", 5), ("NamespaceIndex", 4),
+                ("ParentIndex", -1), ("GenericContainerIndex", -1), ("DeclaringTypeIndex", -1)),
+                Record<Il2CppTypeDefinition>(("NameIndex", 2), ("ParentIndex", 0), ("FieldCount", (ushort)2),
+                    ("GenericContainerIndex", -1), ("DeclaringTypeIndex", -1))];
+            metadata.Fields = [metadata.Fields[0], metadata.Fields[1]];
+            metadata.FieldRefs = [Record<Il2CppFieldRef>(("TypeIndex", 1), ("FieldIndex", 0))];
+            metadata.Header = Record<Il2CppGlobalMetadataHeader>(
+                ("FieldAndParameterDefaultValueDataOffset", 8), ("FieldAndParameterDefaultValueDataSize", 4));
+            metadata.Write(new byte[] { 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 99 });
+            binary.Set("TypeReferences", ImmutableArray.Create(
+                new Il2CppType { Type = Il2CppTypeEnum.IL2CPP_TYPE_CLASS,
+                    Attrs = (TypeAttributes)(FieldAttributes.HasFieldRVA | FieldAttributes.Static) },
+                new Il2CppType { Type = Il2CppTypeEnum.IL2CPP_TYPE_CLASS, Data = new() { Value = 1 } }));
+            binary.Set("TypeDefinitionSizes", ImmutableArray.Create(
+                new Il2CppTypeDefinitionSizes { InstanceSize = 16, NativeSize = size }, default));
+        });
+        package.FieldDefaultValue[0] = ((ulong)address, null);
+        package.MetadataUsages.Add(new MetadataUsage(Il2CppMetadataUsageType.FieldRva, 0, 1));
+        var model = new TypeModel(package);
+        var app = new AppModel(model, false).Build(new UnityVersion("6000.0.58f2"));
+        Assert.That(app.FieldRvas[1].Value, Is.EqualTo(expected));
+    }
 }

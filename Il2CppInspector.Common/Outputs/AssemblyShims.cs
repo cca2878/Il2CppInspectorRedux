@@ -348,15 +348,14 @@ namespace Il2CppInspector.Outputs
             else if (field.HasFieldRVA || field.IsLiteral)
                 mField.AddAttribute(module, metadataOffsetAttribute, ("Offset", $"0x{field.DefaultValueMetadataAddress:X8}"));
 
-            // Static array initializer preview
             if (field.HasFieldRVA) {
-                // Attempt to get field size
-
-                var fieldSize = field.FieldType.Sizes.NativeSize;
-                var preview = model.Package.Metadata.ReadBytes((long) field.DefaultValueMetadataAddress, fieldSize);
-
-                mField.InitialValue = preview;
-                mField.AddAttribute(module, metadataPreviewAttribute, ("Data", Convert.ToHexString(preview)));
+                if (field.ReadInitializer() is { } preview) {
+                    mField.InitialValue = preview;
+                    mField.AddAttribute(module, metadataPreviewAttribute, ("Data", Convert.ToHexString(preview)));
+                } else {
+                    // Emitting HasFieldRVA without the corresponding data produces an invalid shim.
+                    mField.HasFieldRVA = false;
+                }
             }
 
             // Field offset
