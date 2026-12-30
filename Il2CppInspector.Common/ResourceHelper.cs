@@ -16,7 +16,7 @@ namespace Il2CppInspector
     {
         // Get a string resource
         public static string GetText(string resourceName) {
-            Assembly assembly = Assembly.GetCallingAssembly();
+            Assembly assembly = typeof(ResourceHelper).Assembly;
             using Stream stream = assembly.GetManifestResourceStream(resourceName);
             if (stream == null) {
                 throw new FileNotFoundException(resourceName);

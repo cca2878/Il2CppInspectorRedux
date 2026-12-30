@@ -101,6 +101,14 @@ namespace Il2CppInspector.Cpp.UnityHeaders
         public static UnityHeaders GetHeadersForVersion(UnityVersion version) =>
             new UnityHeaders(GetTypeHeaderForVersion(version), GetAPIHeaderForVersion(version));
 
+        // Several open-ended ranges can include the same Unity release.
+        // Keep the original fallback when there is no exact metadata match.
+        public static UnityHeaders GetHeadersForVersion(UnityVersion version, StructVersion metadataVersion) {
+            var typeHeader = GetAllTypeHeaders().FirstOrDefault(r => r.VersionRange.Contains(version)
+                && GetMetadataVersionFromFilename(r.Name) == metadataVersion);
+            return new UnityHeaders(typeHeader ?? GetTypeHeaderForVersion(version), GetAPIHeaderForVersion(version));
+        }
+
         public static UnityResource GetTypeHeaderForVersion(UnityVersion version) => GetAllTypeHeaders().First(r => r.VersionRange.Contains(version));
 
         // Get the API header file which supports the given version of Unity
