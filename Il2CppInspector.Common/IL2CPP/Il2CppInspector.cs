@@ -67,7 +67,51 @@ namespace Il2CppInspector
         public Dictionary<int, byte[]> AssemblyPublicKeys => Metadata.AssemblyPublicKeys;
         public Dictionary<int, (ulong, object)> FieldDefaultValue { get; } = new Dictionary<int, (ulong, object)>();
         public Dictionary<int, (ulong, object)> ParameterDefaultValue { get; } = new Dictionary<int, (ulong, object)>();
+        // Indexed by global field definition. All uint bit patterns, including
+        // 0xffffffff, are distinct from an unavailable or conflicting entry.
+        public const long MissingFieldOffset = -1;
+        public const long ConflictingFieldOffset = -2;
         public List<long> FieldOffsets { get; }
+
+        private List<long> ReadFieldOffsets() {
+            var result = Enumerable.Repeat(MissingFieldOffset, Fields.Length).ToList();
+            if (!Binary.FieldOffsets.IsDefault) {
+                for (int i = 0; i < Math.Min(result.Count, Binary.FieldOffsets.Length); i++)
+                    result[i] = Binary.FieldOffsets[i];
+                return result;
+            }
+
+            var pointers = Binary.FieldOffsetPointers;
+            for (int i = 0; i < TypeDefinitions.Length; i++) {
+                var def = TypeDefinitions[i];
+                int start = def.FieldIndex;
+                int count = def.FieldCount;
+                if (count == 0)
+                    continue;
+                if (start < 0 || start > result.Count - count)
+                    throw new InvalidDataException($"Invalid field range for type definition {i}");
+
+                if (pointers == null || i >= pointers.Length || pointers[i] == 0)
+                    continue;
+
+                var address = (ulong)pointers[i];
+                int bytes = count * sizeof(uint);
+                if (!BinaryImage.TryMapVATR(address, out var position)
+                    || position > BinaryImage.Length - bytes
+                    || !BinaryImage.TryMapVATR(address + (uint)bytes - 1, out var end)
+                    || end != (long)position + bytes - 1)
+                    continue;
+
+                var offsets = BinaryImage.ReadArray<uint>(position, count);
+                for (int j = 0; j < count; j++) {
+                    long previous = result[start + j];
+                    result[start + j] = previous == MissingFieldOffset || previous == offsets[j]
+                        ? offsets[j] : ConflictingFieldOffset;
+                }
+            }
+            return result;
+        }
+
         public ImmutableArray<Il2CppType> TypeReferences => Binary.TypeReferences;
         public Dictionary<ulong, int> TypeReferenceIndicesByAddress => Binary.TypeReferenceIndicesByAddress;
         public ImmutableArray<Il2CppGenericInst> GenericInstances => Binary.GenericInstances;
@@ -217,37 +261,7 @@ namespace Il2CppInspector
             foreach (var pdv in Metadata.ParameterDefaultValues)
                 ParameterDefaultValue.Add(pdv.ParameterIndex, ((ulong,object)) getDefaultValue(pdv.TypeIndex, pdv.DataIndex));
 
-            // Get all field offsets
-            if (Binary.FieldOffsets != null) {
-                FieldOffsets = Binary.FieldOffsets.Select(x => (long) x).ToList();
-            }
-
-            // Convert pointer list into fields
-            else {
-                var offsets = new Dictionary<int, long>();
-                for (var i = 0; i < TypeDefinitions.Length; i++) {
-                    var def = TypeDefinitions[i];
-                    var pFieldOffsets = Binary.FieldOffsetPointers[i];
-                    if (pFieldOffsets != 0) 
-                    {
-                        // If the target address range is not mapped in the file, assume zeroes
-                        if (BinaryImage.TryMapVATR((ulong)pFieldOffsets, out var fieldOffsetPosition))
-                        {
-                            BinaryImage.Position = fieldOffsetPosition;
-                            var fieldOffsets = BinaryImage.ReadArray<uint>(def.FieldCount);
-                            for (var fieldIndex = 0; fieldIndex < def.FieldCount; fieldIndex++)
-                                offsets.Add(def.FieldIndex + fieldIndex, fieldOffsets[fieldIndex]);
-                        }
-                        else
-                        {
-                            for (var fieldIndex = 0; fieldIndex < def.FieldCount; fieldIndex++)
-                                offsets.Add(def.FieldIndex + fieldIndex, 0);
-                        }
-                    }
-                }
-
-                FieldOffsets = offsets.OrderBy(x => x.Key).Select(x => x.Value).ToList();
-            }
+            FieldOffsets = ReadFieldOffsets();
 
             // Build list of custom attribute generators
             if (Version < MetadataVersions.V270)
