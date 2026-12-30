@@ -59,6 +59,8 @@ internal sealed class SharedGenericAbi
         ValueMarker = value;
     }
 
+    public const string VariableLayout = "Contains shared generic storage. Offsets and stride depend on the concrete arguments";
+
     private bool IsMarker(TypeInfo t) => t != null && (t == AnyMarker || t == ValueMarker);
 
     public bool IsSharedBody(MethodBase method) => AnyMarker != null
@@ -69,6 +71,8 @@ internal sealed class SharedGenericAbi
     // not become variable just because it occurs inside a shared method.
     private readonly Dictionary<TypeInfo, bool> variable = new();
     public bool IsVariable(TypeInfo type) {
+        if (AnyMarker == null || type == null)
+            return false;
         if (IsMarker(type))
             return true;
         if (type.HasElementType || !type.IsValueType || !type.IsGenericType || type.ContainsGenericParameters)

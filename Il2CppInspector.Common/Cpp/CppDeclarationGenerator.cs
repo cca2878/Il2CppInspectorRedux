@@ -130,6 +130,8 @@ public class CppDeclarationGenerator
             if (field.IsLiteral || field.IsStatic)
                 continue;
             type.AddField(new CppField(namer.GetName(field), AsCType(field.FieldType)) { SourceField = field });
+            if (sharing.IsVariable(field.FieldType))
+                type.LayoutDiagnostic ??= SharedGenericAbi.VariableLayout;
         }
     }
 
@@ -168,6 +170,7 @@ public class CppDeclarationGenerator
             // Also generate the boxed form of the structure which includes the Il2CppObject header.
             boxedType = GenerateObjectStruct(name + "__Boxed", ti);
             boxedType.AddField("fields", AsCType(ti));
+            boxedType.LayoutDiagnostic = valueType.LayoutDiagnostic;
         }
         return (valueType, boxedType);
     }
@@ -191,6 +194,8 @@ public class CppDeclarationGenerator
             types.AddField(type, "bounds", "Il2CppArrayBounds *");
             types.AddField(type, "max_length", "il2cpp_array_size_t");
             type.AddField("vector", elementType.AsArray(32));
+            if (sharing.IsVariable(ti.ElementType))
+                type.LayoutDiagnostic = SharedGenericAbi.VariableLayout;
             return (type, null);
         }
 
@@ -472,6 +477,8 @@ public class CppDeclarationGenerator
             if (field.IsLiteral || !field.IsStatic || field.IsThreadStatic)
                 continue;
             statics.AddField(new CppField(namer.GetName(field), AsCType(field.FieldType)) { SourceField = field });
+            if (sharing.IsVariable(field.FieldType))
+                statics.LayoutDiagnostic ??= SharedGenericAbi.VariableLayout;
         }
 
         // L-TODO: Maybe add structs for StaticThreadLocalFields? not sure how useful it would be because they are resolved at runtime

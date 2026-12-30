@@ -20,10 +20,11 @@ public partial class TestFieldOffsets
 {
     // Artificial names. Only the paired IL type records and their use as
     // actual arguments of registered MethodSpecs identify the shared bodies.
-    private static TypeModel SharedFixture(bool validPair = true, bool byRef = false, bool nullSlot = false) {
+    private static TypeModel SharedFixture(bool validPair = true, bool byRef = false, bool nullSlot = false,
+        int nestedArgument = -1, bool staticField = false) {
         var package = Load(null, [], (md, bin) => {
             string[] names = ["System", "Object", "ValueType", "Bits", "Other", "Owner",
-                "T", "Transfer", "result", "Int32", "Void"];
+                "T", "Transfer", "__result", "Int32", "Void"];
             for (int i = 0; i < names.Length; i++)
                 md.Strings[i + 4] = names[i];
             md.Images = [Record<Il2CppImageDefinition>(("NameIndex", 1), ("TypeCount", 7u))];
@@ -32,8 +33,8 @@ public partial class TestFieldOffsets
             md.Fields = [];
             md.Methods = [Record<Il2CppMethodDefinition>(("NameIndex", 11), ("DeclaringType", 4),
                 ("GenericContainerIndex", 0), ("Token", 0x06000001u), ("Flags", (ushort)16),
-                ("ReturnType", 7), ("ParameterCount", (ushort)2), ("ReturnParameterToken", 0x08000003u))];
-            md.Params = [Record<Il2CppParameterDefinition>(("NameIndex", 12), ("TypeIndex", 7), ("Token", 0x08000001u)),
+                ("ReturnType", nestedArgument < 0 ? 7 : 10), ("ParameterCount", (ushort)2), ("ReturnParameterToken", 0x08000003u))];
+            md.Params = [Record<Il2CppParameterDefinition>(("NameIndex", 12), ("TypeIndex", nestedArgument < 0 ? 7 : 10), ("Token", 0x08000001u)),
                 Record<Il2CppParameterDefinition>(("NameIndex", 3), ("TypeIndex", 5), ("Token", 0x08000002u))];
             md.GenericContainers = [Record<Il2CppGenericContainer>(("IsMethod", 1), ("TypeArgc", 1))];
             md.GenericParameters = [Record<Il2CppGenericParameter>(("NameIndex", 10))];
@@ -61,6 +62,34 @@ public partial class TestFieldOffsets
                 inst.Add(new Il2CppGenericInst { TypeArgc = 1, TypeArgv = (ulong)stream.Position });
                 stream.Write(BitConverter.GetBytes(key));
             }
+            if (nestedArgument >= 0) {
+                // A constructed value containing either T or a fixed Int32.
+                md.Strings[15] = "Wrapper`1";
+                md.Images = [Record<Il2CppImageDefinition>(("NameIndex", 1), ("TypeCount", 8u))];
+                md.Types = md.Types.Add(Record<Il2CppTypeDefinition>(("NameIndex", 15), ("NamespaceIndex", 4),
+                    ("ByValTypeIndex", 9), ("GenericContainerIndex", 1), ("ParentIndex", 1), ("DeclaringTypeIndex", -1),
+                    ("FieldCount", (ushort)1), ("Bitfield", MemoryMarshal.Read<Il2CppTypeDefinitionBitfield>(BitConverter.GetBytes(1u)))));
+                md.GenericContainers = md.GenericContainers.Add(Record<Il2CppGenericContainer>(
+                    ("OwnerIndex", 7), ("TypeArgc", 1), ("GenericParameterStart", 1)));
+                md.GenericParameters = md.GenericParameters.Add(Record<Il2CppGenericParameter>(("OwnerIndex", 1), ("NameIndex", 10)));
+                md.Fields = [Record<Il2CppFieldDefinition>(("NameIndex", 3), ("TypeIndex", 8))];
+                bin.Set("FieldOffsets", ImmutableArray.Create(0u));
+                map[512] = nestedArgument;
+                map[520] = 9;
+                ulong argv = (ulong)stream.Position;
+                stream.Write(BitConverter.GetBytes(512ul));
+                ulong instPtr = (ulong)stream.Position;
+                stream.Write(BitConverter.GetBytes(1ul));
+                stream.Write(BitConverter.GetBytes(argv));
+                ulong klass = (ulong)stream.Position;
+                foreach (var word in new ulong[] { 520, instPtr, 0, 0 })
+                    stream.Write(BitConverter.GetBytes(word));
+                bin.Set("TypeReferences", bin.TypeReferences
+                    .Add(new Il2CppType { Type = Il2CppTypeEnum.IL2CPP_TYPE_VAR, Data = new() { Value = 1 },
+                        Attrs = staticField ? (Attr)System.Reflection.FieldAttributes.Static : 0 })
+                    .Add(new Il2CppType { Type = Il2CppTypeEnum.IL2CPP_TYPE_VALUETYPE, Data = new() { Value = 7 }, ValueType = true })
+                    .Add(new Il2CppType { Type = Il2CppTypeEnum.IL2CPP_TYPE_GENERICINST, Data = new() { Value = klass }, ValueType = true }));
+            }
             bin.Set("AllGenericMethodPointers", bin.GenericMethodPointers.Values.ToArray());
             bin.Set("MethodSpecs", specs.ToImmutable());
             bin.Set("GenericInstances", inst.ToImmutable());
@@ -77,8 +106,10 @@ public partial class TestFieldOffsets
 
     [Test]
     public void InvokerVersionBoundaryAndRegisteredSlots() {
-        var model = SharedFixture();
+        // All three method invokers have the same erased name in this fixture.
+        var model = SharedFixture(byRef: true);
         var invoker = model.MethodInvokers[0];
+        Assert.That(model.MethodInvokers[1].Name, Is.EqualTo(invoker.Name));
         Assert.That(invoker.GetSignature("5.6.0"), Does.StartWith("void* ").And.Not.Contains("Il2CppMethodPointer"));
         Assert.That(invoker.GetSignature("2020.3.0"), Does.StartWith("void* ").And.EndsWith("void** args)"));
         Assert.That(invoker.GetSignature("2021.1.0"), Does.StartWith("void ").And.EndsWith("void** args, void* returnValue)"));
@@ -149,5 +180,23 @@ public partial class TestFieldOffsets
         var definition = model.MethodsByDefinitionIndex.Single();
         Assert.That(model.Package.GetInvokerIndex(default, default, definition.Definition, 0,
             definition.DeclaringType.Definition, definition.DeclaringType.Index), Is.EqualTo(-1));
+    }
+
+    [TestCase(7, false, true)]
+    [TestCase(7, true, false)]
+    [TestCase(5, false, false)]
+    public void NestedStorageFollowsOnlySubstitutedInstanceFields(int argument, bool isStatic, bool indirect) {
+        var model = SharedFixture(nestedArgument: argument, staticField: isStatic);
+        var app = new AppModel(model, false).Build(new UnityVersion("6000.0.58f2"));
+        foreach (var method in model.GenericMethods.Values.Cast<MethodInfo>()) {
+            var fn = app.Methods[method].CppFnPtrType;
+            bool needsStorage = indirect && method.GetGenericArguments()[0].Index != 5;
+            Assert.That(fn.Arguments.Count, Is.EqualTo(needsStorage ? 4 : 3));
+            Assert.That(fn.Arguments[0].Type.Name == "void *", Is.EqualTo(needsStorage));
+            Assert.That(fn.ReturnType.Name == "void", Is.EqualTo(needsStorage));
+            Assert.That(method.ReturnType.IsGenericType, Is.True);
+            var value = app.Types[method.ReturnType].CppValueType;
+            Assert.That(value.LayoutDiagnostic != null, Is.EqualTo(needsStorage));
+        }
     }
 }
