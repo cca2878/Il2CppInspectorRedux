@@ -16,7 +16,8 @@ public partial record struct Il2CppTypeDefinitionBitfield
     public PackingSize PackingSize => (PackingSize)((_value >> 6) & 0b1111);
     public bool DefaultPackingSize => ((_value >> 10) & 1) == 1;
     public bool DefaultClassSize => ((_value >> 11) & 1) == 1;
-    public PackingSize ClassSize => (PackingSize)((_value >> 12) & 0b1111);
+    public PackingSize SpecifiedPackingSize => (PackingSize)((_value >> 12) & 0b1111);
+    public PackingSize ClassSize => SpecifiedPackingSize; // Legacy API name, not a byte count.
     public bool IsByRefLike => ((_value >> 16) & 1) == 1;
     public bool HasInlineArray => ((_value >> 17) & 1) == 1;
     public readonly bool HasIDynamicInterfaceCastable => ((_value >> 18) & 1) == 1;

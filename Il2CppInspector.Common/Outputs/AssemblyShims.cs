@@ -241,8 +241,21 @@ namespace Il2CppInspector.Outputs
                 Attributes = (TypeAttributes)type.Attributes
             };
             
-            if (mType.IsExplicitLayout || mType.IsSequentialLayout)
-                mType.ClassLayout = new ClassLayoutUser(1, (uint)type.Sizes.NativeSize);
+            if (mType.IsExplicitLayout || mType.IsSequentialLayout) {
+                var flags = type.Definition.Bitfield;
+                // StructLayoutPack reads the specified packing code, not the
+                // effective alignment. A zero CLI packing size selects the default.
+                var code = (int)flags.SpecifiedPackingSize;
+                ushort pack = 0;
+                var size = Math.Max(0, type.Sizes.NativeSize);
+                if (model.Package.Version >= MetadataVersions.V272 && model.Package.Version <= MetadataVersions.V310) {
+                    if (!flags.DefaultPackingSize && code is >= 1 and <= 8)
+                        pack = (ushort)(1 << (code - 1));
+                    if (flags.DefaultClassSize)
+                        size = 0;
+                }
+                mType.ClassLayout = new ClassLayoutUser(pack, (uint)size);
+            }
 
             // Add nested types
             foreach (var nestedType in type.DeclaredNestedTypes)
@@ -348,8 +361,11 @@ namespace Il2CppInspector.Outputs
 
             // Field offset
             if (field.OffsetStatus == FieldOffsetStatus.Known) {
-                if (!field.IsStatic)
+                if (!field.IsStatic) {
+                    if (mType.IsExplicitLayout && field.DeclaringType.IsValueType)
+                        mField.FieldOffset = (uint)field.Offset;
                     mField.AddAttribute(module, fieldOffsetAttribute, ("Offset", $"0x{field.Offset:X2}"));
+                }
                 else
                     mField.AddAttribute(module, staticFieldOffsetAttribute, ("ThreadStatic", field.IsThreadStatic), ("Offset", $"0x{field.Offset:X2}"));
             }
