@@ -120,7 +120,10 @@ namespace Il2CppInspector.Reflection {
                 RawOffset = (uint)raw;
                 // MetadataCache::GetFieldOffsetFromIndexLocked uses bit 31 on
                 // signed static offsets. Do not reinterpret older sentinel tables.
-                IsThreadStatic = IsStatic && !IsLiteral && raw is >= 0x80000000 and < uint.MaxValue
+                // GenericClass copies the definition's THREAD_STATIC_FIELD_OFFSET
+                // sentinel before laying out each instantiation's TLS block.
+                IsThreadStatic = IsStatic && !IsLiteral && raw >= 0x80000000
+                    && (raw != uint.MaxValue || declaringType.IsGenericType)
                     && pkg.Version >= MetadataVersions.V241 && pkg.Version <= MetadataVersions.V310;
                 if (!IsLiteral && !declaringType.IsGenericType && raw != uint.MaxValue) {
                     var offset = IsThreadStatic ? raw & int.MaxValue : raw;

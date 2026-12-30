@@ -187,9 +187,10 @@ public class TestFieldOffsets
         }
     }
 
-    [Test]
-    public void ConstructedFieldsKeepDefinitionIdentityButNotLayout() {
-        var package = Load(null, [0, 0, 0, 0x80000000], (metadata, binary) => {
+    [TestCase(0x80000000u)]
+    [TestCase(uint.MaxValue)]
+    public void ConstructedFieldsKeepDefinitionIdentityButNotLayout(uint marker) {
+        var package = Load(null, [0, 0, 0, marker], (metadata, binary) => {
             metadata.Strings[4] = "T";
             metadata.Strings[5] = "Bucket`1";
             metadata.Types = metadata.Types.SetItem(1, Record<Il2CppTypeDefinition>(
@@ -213,7 +214,7 @@ public class TestFieldOffsets
         Assert.That(closed.DeclaredFields[0].OffsetStatus, Is.EqualTo(FieldOffsetStatus.Unknown));
         Assert.That(closed.DeclaredFields[1].Index, Is.EqualTo(3));
         Assert.That(closed.DeclaredFields[1].MetadataToken, Is.EqualTo(0x04000004));
-        Assert.That(closed.DeclaredFields[1].RawOffset, Is.EqualTo(0x80000000u));
+        Assert.That(closed.DeclaredFields[1].RawOffset, Is.EqualTo(marker));
         Assert.That(closed.DeclaredFields[1].IsThreadStatic, Is.True);
         model.TypesByReferenceIndex[2] = closed;
         var usage = new MetadataUsage(Il2CppMetadataUsageType.FieldInfo, 0);
