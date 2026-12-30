@@ -352,4 +352,17 @@ public class TestFieldOffsets
         var app = new AppModel(model, false).Build(new UnityVersion("6000.0.58f2"));
         Assert.That(app.FieldRvas[1].Value, Is.EqualTo(expected));
     }
+
+    [Test]
+    public void ClangHeaderPreservesSignedBytesOnUnsignedCharTargets() {
+        var model = ExplicitModel(20);
+        var app = new AppModel(model, false).Build(new UnityVersion("6000.0.58f2"));
+        var path = Path.GetTempFileName();
+        try {
+            new CppScaffolding(app).WriteTypes(path);
+            Assert.That(File.ReadAllText(path), Does.Contain("typedef signed char int8_t;"));
+        } finally {
+            File.Delete(path);
+        }
+    }
 }

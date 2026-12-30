@@ -67,11 +67,11 @@ namespace Il2CppInspector.Outputs
                        typedef unsigned char uint8_t;
                        typedef unsigned short uint16_t;
                        typedef unsigned int uint32_t;
-                       typedef unsigned long uint64_t;
-                       typedef char int8_t;
+                       typedef __UINT64_TYPE__ uint64_t;
+                       typedef signed char int8_t;
                        typedef short int16_t;
                        typedef int int32_t;
-                       typedef long int64_t;
+                       typedef __INT64_TYPE__ int64_t;
                        
                        #ifdef linux
                        #undef linux
@@ -329,6 +329,8 @@ namespace Il2CppInspector.Outputs
             writeSectionHeader(header);
             foreach (var cppType in _model.GetDependencyOrderedCppTypeGroup(group))
             {
+                if (cppType is CppComplexType { LayoutDiagnostic: { } reason })
+                    writeCode($"// Unverified layout. {reason}");
                 if (cppType is CppEnumType)
                 {
                     // Ghidra can't process C++ enum base types
