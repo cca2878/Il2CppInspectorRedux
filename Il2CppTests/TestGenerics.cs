@@ -19,12 +19,7 @@ namespace Il2CppInspector
         [Test]
         public void TestGenericTypes() {
 
-            // Arrange
-            // We're currently in IlCppTests\bin\Debug\netcoreapp3.0 or similar
-            var testPath = Path.GetFullPath(Directory.GetCurrentDirectory() + @"\..\..\..\TestBinaries\GenericTypes-ARMv7");
-
-            // Build model
-            var inspectors = Il2CppInspector.LoadFromFile(testPath + @"\GenericTypes-ARMv7.so", testPath + @"\global-metadata.dat");
+            var inspectors = LoadFixture("GenericTypes-ARMv7");
             var model = new TypeModel(inspectors[0]);
 
             var asm = model.GetAssembly("GenericTypes.dll");
