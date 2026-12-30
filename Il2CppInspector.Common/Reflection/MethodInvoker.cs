@@ -12,9 +12,8 @@ using Il2CppInspector.Cpp.UnityHeaders;
 namespace Il2CppInspector.Reflection
 {
     // Class representing a MethodBase.Invoke() method for a specific signature
-    // Every IL2CPP invoker has the signature:
-    // void* RuntimeInvoker_{RequiresObject (True/False)}{ReturnType}_{ParameterTypes}
-    // (Il2CppMethodPointer pointer, const RuntimeMethod* methodMetadata, void* obj, void** args)
+    // The runtime wrapper has a versioned, erased prototype independent of
+    // the managed signature and the raw direct method pointer.
     public class MethodInvoker
     {
         // IL2CPP invoker index
@@ -62,13 +61,17 @@ namespace Il2CppInspector.Reflection
 
         public string Name => $"RuntimeInvoker_{!IsStatic}{ReturnType.BaseName.ToCIdentifier()}_" + string.Join("_", ParameterTypes.Select(p => p.BaseName.ToCIdentifier()));
 
-        // Display as a C++ method signature; MethodInfo* is the same as RuntimeMethod* (see codegen/il2cpp-codegen-metadata.h)
-        // TODO: Unity 2021.1: the return value is now an extra argument, and the invokers always return void
-        public string GetSignature(UnityVersion version) =>
-            version.CompareTo("2017.1.0") >= 0
-                ? $"void* {Name}(Il2CppMethodPointer pointer, const MethodInfo* methodMetadata, void* obj, void** args)"
-                : $"void* {Name}(const MethodInfo* method, void* obj, void** args)";
+        public string GetSignature(UnityVersion version) => GetSignature(version, Name);
 
-        public override string ToString() => GetSignature(new UnityVersion("2017.1.0"));
+        internal static string GetSignature(UnityVersion version, string name) {
+            if (version.CompareTo("2021.1.0") >= 0)
+                return $"void {name}(Il2CppMethodPointer pointer, const MethodInfo* methodMetadata, void* obj, void** args, void* returnValue)";
+            return version.CompareTo("2017.1.0") >= 0
+                ? $"void* {name}(Il2CppMethodPointer pointer, const MethodInfo* methodMetadata, void* obj, void** args)"
+                : $"void* {name}(const MethodInfo* method, void* obj, void** args)";
+        }
+
+        public override string ToString() => GetSignature(Package.Version >= Next.MetadataVersions.V272
+            ? "2021.1.0" : Package.Version >= Next.MetadataVersions.V240 ? "2017.1.0" : "5.3.0");
     }
 }

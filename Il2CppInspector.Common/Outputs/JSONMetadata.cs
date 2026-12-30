@@ -8,6 +8,7 @@ using System.IO;
 using System.Text.Json;
 using Il2CppInspector.Reflection;
 using Il2CppInspector.Model;
+using Il2CppInspector.Cpp;
 using Il2CppInspector.Next;
 
 namespace Il2CppInspector.Outputs
@@ -64,8 +65,16 @@ namespace Il2CppInspector.Outputs
             }, "Custom attributes generators");
 
             writeArray("methodInvokers", () => {
-                foreach (var method in model.TypeModel.MethodInvokers.Where(m => m != null)) {
-                    writeObject(() => writeTypedFunctionName(method.VirtualAddress.Start, method.GetSignature(model.UnityVersion), method.Name));
+                // A registration slot may have no surviving managed example.
+                // A descriptive name can also be shared by different wrappers.
+                var entries = model.TypeModel.MethodInvokers;
+                var names = new CppNamespace().MakeNamer<int>(i => entries[i]?.Name ?? $"RuntimeInvoker_Slot_{i}");
+                for (int i = 0; i < entries.Length; i++) {
+                    var address = model.Package.MethodInvokePointers[i];
+                    if (address == 0)
+                        continue;
+                    var name = names.GetName(i);
+                    writeObject(() => writeTypedFunctionName(address, MethodInvoker.GetSignature(model.UnityVersion, name), name));
                 }
             }, "Method.Invoke thunks");
         }
