@@ -50,8 +50,11 @@ internal static class CppValueLayout
             }
         }
 
-        if (layout is not (Attributes.SequentialLayout or Attributes.ExplicitLayout))
+        if (layout is not (Attributes.SequentialLayout or Attributes.ExplicitLayout)) {
+            if (!target.Any() && size > target.SizeBytes)
+                target.LayoutDiagnostic = "Opaque auto-layout value has no verified element type or alignment";
             return;
+        }
 
         // Do not guess a pack from gaps. Honor a reduced alignment only when
         // both packing codes agree and the recorded layout can be reproduced.

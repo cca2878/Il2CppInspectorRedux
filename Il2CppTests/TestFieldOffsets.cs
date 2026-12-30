@@ -297,4 +297,28 @@ public class TestFieldOffsets
         Assert.That(value.ToString(""), Does.Contain("#pragma pack(push, 2)").And.Contain("#pragma pack(pop)"));
         Assert.That(app.Types[model.TypesByDefinitionIndex[3]].CppValueType.EffectiveAlignmentBytes, Is.EqualTo(4));
     }
+
+    [TestCase(48u, 48)]
+    [TestCase(16u, 16)]
+    [TestCase(17u, 16)]
+    [TestCase(0xffffffffu, 16)]
+    public void RuntimeClassStorageMustFitTheObjectAlignment(uint bytes, int expected) {
+        var package = Load(null, [], (metadata, binary) => {
+            metadata.Strings[4] = "System";
+            metadata.Strings[5] = "Object";
+            metadata.Types = [Record<Il2CppTypeDefinition>(("NameIndex", 5), ("NamespaceIndex", 4),
+                ("ParentIndex", -1), ("GenericContainerIndex", -1), ("DeclaringTypeIndex", -1)),
+                Record<Il2CppTypeDefinition>(("NameIndex", 2), ("ParentIndex", 0), ("DeclaringTypeIndex", -1),
+                    ("GenericContainerIndex", -1), ("Bitfield", MemoryMarshal.Read<Il2CppTypeDefinitionBitfield>(BitConverter.GetBytes(1u << 5))))];
+            metadata.Fields = [];
+            binary.Set("TypeDefinitionSizes", ImmutableArray.Create(
+                new Il2CppTypeDefinitionSizes { InstanceSize = 16 },
+                new Il2CppTypeDefinitionSizes { InstanceSize = bytes, NativeSize = -1 }));
+        });
+        var model = new TypeModel(package);
+        var app = new AppModel(model, false).Build(new UnityVersion("6000.0.58f2"));
+        var record = app.Types[model.TypesByDefinitionIndex[1]].CppType;
+        Assert.That(record.SizeBytes, Is.EqualTo(expected));
+        Assert.That(record["monitor"].OffsetBytes, Is.EqualTo(8));
+    }
 }

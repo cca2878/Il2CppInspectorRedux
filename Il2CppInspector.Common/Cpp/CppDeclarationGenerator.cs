@@ -185,50 +185,55 @@ public class CppDeclarationGenerator
 
         var ns = CreateNamespace();
 
+        // Some runtime classes have native storage but no managed instance
+        // fields anywhere in their hierarchy. Preserve the recorded extent
+        // without inventing field semantics or changing derived field offsets.
+        var firstNonEmpty = baseClasses.FirstOrDefault(t => t.DeclaredFields.Any(f => !f.IsStatic && !f.IsLiteral));
+        if (firstNonEmpty == null) {
+            var obj = GenerateObjectStruct(name, ti);
+            var size = ti.Sizes.InstanceSize;
+            if (!ti.IsGenericType && !ti.IsInterface && ti.Definition.IsValid &&
+                (ti.IsAbstract || ti.Definition.Bitfield.IsImportOrWindowsRuntime) && size != 0 && size != obj.SizeBytes) {
+                if (size > obj.SizeBytes && size <= int.MaxValue / 8 && size % obj.EffectiveAlignmentBytes == 0)
+                    obj.AddField("_runtimeStorage", types["uint8_t"].AsArray((int)size - obj.SizeBytes));
+                else
+                    obj.LayoutDiagnostic = "Instance size conflicts with the object header or alignment";
+            }
+            return (obj, null);
+        }
+
         if (InheritanceStyle == CppCompilerType.MSVC) {
             /* MSVC style: classes directly contain their base class as the first member.
              * This causes all classes to be aligned to the alignment of their base class. */
-            TypeInfo firstNonEmpty = null;
-            foreach (var bti in baseClasses) {
-                if (bti.DeclaredFields.Any(field => !field.IsStatic && !field.IsLiteral)) {
-                    firstNonEmpty = bti;
-                    break;
-                }
-            }
-            if (firstNonEmpty == null) {
-                /* This struct is completely empty. Omit __Fields entirely. */
-                return (GenerateObjectStruct(name, ti), null);
+            CppComplexType fieldType;
+            if (firstNonEmpty == ti) {
+                /* All base classes are empty, so this class forms the root of a new hierarchy.
+                 * We have to be a little careful: the root-most class needs to have its alignment
+                 * set to that of Il2CppObject, but we can't explicitly include Il2CppObject
+                 * in the hierarchy because we want to customize the type of the klass parameter. */
+                var align = model.Package.BinaryImage.Bits == 32 ? 4 : 8;
+                fieldType = types.Struct(name + "__Fields", align);
+                GenerateFieldList(fieldType, ns, ti);
             } else {
-                CppComplexType fieldType;
-                if (firstNonEmpty == ti) {
-                    /* All base classes are empty, so this class forms the root of a new hierarchy.
-                     * We have to be a little careful: the root-most class needs to have its alignment
-                     * set to that of Il2CppObject, but we can't explicitly include Il2CppObject
-                     * in the hierarchy because we want to customize the type of the klass parameter. */
-                    var align = model.Package.BinaryImage.Bits == 32 ? 4 : 8;
-                    fieldType = types.Struct(name + "__Fields", align);
-                    GenerateFieldList(fieldType, ns, ti);
-                } else {
-                    /* Include the base class fields. Alignment will be dictated by the hierarchy. */
-                    ns.ReserveName("_");
-                    fieldType = types.Struct(name + "__Fields");
-                    var baseFieldType = types[TypeNamer.GetName(ti.BaseType) + "__Fields"];
+                /* Include the base class fields. Alignment will be dictated by the hierarchy. */
+                ns.ReserveName("_");
+                fieldType = types.Struct(name + "__Fields");
+                var baseFieldType = types[TypeNamer.GetName(ti.BaseType) + "__Fields"];
 
-                    if (baseFieldType == null)
-                    {
-                        // if we end up here, there is a loop in the type generation.
-                        // this is not currently supported, so we throw an exception.
-                        throw new InvalidOperationException($"Failed to generate type for {ti}");
-                    }
-
-                    fieldType.AddField("_", baseFieldType);
-                    GenerateFieldList(fieldType, ns, ti);
+                if (baseFieldType == null)
+                {
+                    // if we end up here, there is a loop in the type generation.
+                    // this is not currently supported, so we throw an exception.
+                    throw new InvalidOperationException($"Failed to generate type for {ti}");
                 }
 
-                var type = GenerateObjectStruct(name, ti);
-                types.AddField(type, "fields", name + "__Fields");
-                return (type, fieldType);
+                fieldType.AddField("_", baseFieldType);
+                GenerateFieldList(fieldType, ns, ti);
             }
+
+            var type = GenerateObjectStruct(name, ti);
+            types.AddField(type, "fields", name + "__Fields");
+            return (type, fieldType);
         } else if (InheritanceStyle == CppCompilerType.GCC) {
             /* GCC style: after the base class, all fields in the hierarchy are concatenated.
              * This saves space (fields are "packed") but requires us to repeat fields from
