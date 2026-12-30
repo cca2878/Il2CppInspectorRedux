@@ -9,7 +9,10 @@ public class CliClient : IDisposable
 {
     public bool ImportCompleted { get; private set; }
 
-    private volatile int _finishedLoadingCount = 0;
+    // Hub callbacks can arrive before InvokeAsync returns. Consume exactly
+    // one completion for each submitted load, extraction or export.
+    private readonly Channel<bool> _finished = Channel.CreateUnbounded<bool>();
+    public bool HasErrors { get; private set; }
 
     private readonly HubConnection _connection;
     private readonly List<IDisposable> _commandListeners = [];
@@ -19,6 +22,7 @@ public class CliClient : IDisposable
     public CliClient(HubConnection connection)
     {
         _connection = connection;
+        _connection.Closed += OnClosed;
 
         _commandListeners.Add(_connection.On<string>(nameof(UiClient.ShowLogMessage), ShowLogMessage));
         _commandListeners.Add(_connection.On(nameof(UiClient.BeginLoading), BeginLoading));
@@ -68,9 +72,13 @@ public class CliClient : IDisposable
 
     public async ValueTask WaitForLoadingToFinishAsync(CancellationToken cancellationToken = default)
     {
-        var currentLoadingCount = _finishedLoadingCount;
-        while (_finishedLoadingCount == currentLoadingCount)
-            await Task.Delay(10, cancellationToken);
+        await _finished.Reader.ReadAsync(cancellationToken);
+    }
+
+    private Task OnClosed(Exception? error)
+    {
+        _finished.Writer.TryComplete(error);
+        return Task.CompletedTask;
     }
 
     private async Task ShowLogMessage(string message)
@@ -86,7 +94,7 @@ public class CliClient : IDisposable
 
     private void BeginLoading()
     {
-        _logMessageChannel = Channel.CreateUnbounded<string>(new UnboundedChannelOptions
+        var messages = _logMessageChannel = Channel.CreateUnbounded<string>(new UnboundedChannelOptions
         {
             SingleReader = true,
             SingleWriter = true,
@@ -97,7 +105,7 @@ public class CliClient : IDisposable
             .Spinner(Spinner.Known.Triangle)
             .StartAsync("Loading", async ctx =>
             {
-                await foreach (var newLogMessage in _logMessageChannel.Reader.ReadAllAsync())
+                await foreach (var newLogMessage in messages.Reader.ReadAllAsync())
                 {
                     ctx.Status(newLogMessage);
                 }
@@ -107,7 +115,7 @@ public class CliClient : IDisposable
     private void FinishLoading()
     {
         _logMessageChannel?.Writer.Complete();
-        Interlocked.Increment(ref _finishedLoadingCount);
+        _finished.Writer.TryWrite(true);
     }
 
     private static void ShowInfoToast(string message)
@@ -120,8 +128,9 @@ public class CliClient : IDisposable
         AnsiConsole.MarkupLineInterpolated($"[bold][green]SUCCESS: [/] [white]{message}[/][/]");
     }
 
-    private static void ShowErrorToast(string message)
+    private void ShowErrorToast(string message)
     {
+        HasErrors = true;
         AnsiConsole.MarkupLineInterpolated($"[bold][red]ERROR: [/] [white]{message}[/][/]");
     }
 
@@ -134,6 +143,8 @@ public class CliClient : IDisposable
     public void Dispose()
     {
         GC.SuppressFinalize(this);
+        _connection.Closed -= OnClosed;
+        _finished.Writer.TryComplete();
 
         foreach (var listener in _commandListeners)
             listener.Dispose();

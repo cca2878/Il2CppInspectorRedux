@@ -93,6 +93,8 @@ internal sealed class InteractiveCommand(PortProvider portProvider) : BaseComman
             AnsiConsole.MarkupLine("[green bold]Successfully[/] [white bold]created disassembler script![/]");
         }
 
-        return 0;
+        await client.StartExport();
+        await client.WaitForLoadingToFinishAsync();
+        return client.HasErrors ? 1 : 0;
     }
 }
