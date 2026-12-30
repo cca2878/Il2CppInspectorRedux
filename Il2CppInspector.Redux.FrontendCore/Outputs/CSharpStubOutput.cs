@@ -14,7 +14,8 @@ public class CSharpStubOutput : IOutputFormatProvider
         public readonly TypeSortingMode SortingMode = settings.GetAsEnumOrDefault("sortingmode", TypeSortingMode.Alphabetical);
         public readonly bool SuppressMetadata = settings.GetAsBooleanOrDefault("suppressmetadata", false);
         public readonly bool MustCompile = settings.GetAsBooleanOrDefault("mustcompile", false);
-        public readonly bool SeparateAssemblyAttributes = settings.GetAsBooleanOrDefault("seperateassemblyattributes", true);
+        public readonly bool SeparateAssemblyAttributes = settings.GetAsBooleanOrDefault("separateassemblyattributes",
+            settings.GetAsBooleanOrDefault("seperateassemblyattributes", true));
     }
 
     public async Task Export(AppModel model, UiClient client, string outputPath, Dictionary<string, string> settingsDict)
