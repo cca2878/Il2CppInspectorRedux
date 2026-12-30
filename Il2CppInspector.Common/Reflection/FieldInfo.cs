@@ -224,7 +224,7 @@ namespace Il2CppInspector.Reflection {
                 modifiers.Append("unsafe ");
             if (IsPinvokeImpl)
                 modifiers.Append("extern ");
-            if (GetCustomAttributes("System.Runtime.CompilerServices.FixedBufferAttribute").Any())
+            if (FixedBufferLength.HasValue)
                 modifiers.Append("fixed ");
             return modifiers.ToString();
         }

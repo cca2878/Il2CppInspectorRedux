@@ -315,14 +315,15 @@ namespace Il2CppInspector.Outputs
 
             if (model.Package.Version >= MetadataVersions.V1040)
             {
-                // L-TODO: Verify if we actually need to add the attribute ourselves; it might just be preserved
-                if (type.HasInlineArray && inlineArrayAttribute != null)
+                if (type.HasInlineArray && inlineArrayAttribute != null
+                    && model.Package.TypeInlineArrays.TryGetValue(type.Index, out int length) && length > 0
+                    && !type.CustomAttributes.Any(a => a.AttributeType == inlineArrayAttribute))
                 {
                     var typeRef = GetTypeRef(module, inlineArrayAttribute);
                     var ctorRef = new MemberRefUser(typeRef.Module, ".ctor",
                         MethodSig.CreateInstance(module.CorLibTypes.Void, module.CorLibTypes.Int32), typeRef);
                     mType.CustomAttributes.Add(new CustomAttribute(ctorRef, new CAArgument[] {
-                        new(module.CorLibTypes.Int32, type.InlineArrayLength)
+                        new(module.CorLibTypes.Int32, length)
                     }));
                 }
             }

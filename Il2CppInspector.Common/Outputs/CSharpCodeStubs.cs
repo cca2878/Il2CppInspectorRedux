@@ -396,7 +396,8 @@ namespace Il2CppInspector.Outputs
                     if (field.IsNotSerialized)
                         sb.Append(prefix + "\t[NonSerialized]\n");
 
-                    if (field.IsThreadStatic)
+                    // Recent metadata can retain the original attribute too.
+                    if (field.IsThreadStatic && !field.GetCustomAttributes("System.ThreadStaticAttribute").Any())
                         sb.Append(prefix + "\t[ThreadStatic]\n");
 
                     // Attributes
@@ -406,10 +407,11 @@ namespace Il2CppInspector.Outputs
                     sb.Append(field.GetModifierString());
 
                     // Fixed buffers
-                    if (field.GetCustomAttributes(FBAttribute).Any()) {
-                        if (!SuppressMetadata)
-                            sb.Append($"/* {field.GetCustomAttributes(FBAttribute)[0].VirtualAddress.ToAddressString()} */ ");
-                        sb.Append($"{field.FieldType.DeclaredFields[0].FieldType.GetScopedCSharpName(scope)} {field.CSharpName}[{field.FixedBufferLength ?? 0}]"); // FixedElementField
+                    if (field.FixedBufferLength is int length) {
+                        var attribute = field.GetCustomAttributes(FBAttribute)[0];
+                        if (!SuppressMetadata && attribute.VirtualAddress.Start != 0)
+                            sb.Append($"/* {attribute.VirtualAddress.ToAddressString()} */ ");
+                        sb.Append($"{field.FieldType.DeclaredFields[0].FieldType.GetScopedCSharpName(scope)} {field.CSharpName}[{length}]");
                     }
                     // Regular fields
                     else

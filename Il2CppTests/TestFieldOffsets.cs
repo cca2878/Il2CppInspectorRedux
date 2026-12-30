@@ -377,4 +377,20 @@ public class TestFieldOffsets
         Assert.That(second.DeclaredFields[0].Index, Is.EqualTo(2));
         Assert.That(second.DeclaredFields[0].Offset, Is.EqualTo(16));
     }
+
+    [TestCase(3, 12)]
+    [TestCase(0, 4)]
+    [TestCase(-1, 4)]
+    [TestCase(2, 4)]
+    public void InlineArrayLengthMustAgreeWithInstanceStorage(int length, int expected) {
+        var model = StorageModel(1 | (1u << 17), 12, null);
+        model.Package.Metadata.Version = MetadataVersions.V1040;
+        var wrapper = model.TypesByDefinitionIndex[2];
+        if (length >= 0)
+            model.Package.TypeInlineArrays.Add(wrapper.Index, length);
+        var app = new AppModel(model, false).Build(new UnityVersion("6000.0.58f2"));
+        var value = app.Types[wrapper].CppValueType;
+        Assert.That(value.SizeBytes, Is.EqualTo(expected));
+        Assert.That(value.LayoutDiagnostic == null, Is.EqualTo(length == 3));
+    }
 }
